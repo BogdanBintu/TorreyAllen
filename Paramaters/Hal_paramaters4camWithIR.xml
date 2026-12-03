@@ -406,10 +406,14 @@
 	  <z_stage>
 	    <center type="float">0.0</center>
 	    <has_center_bar type="boolean">True</has_center_bar>
-	    <maximum type="float">20000.0</maximum>
-	    <minimum type="float">-10000.0</minimum>
-	    <warning_high type="float">9000.0</warning_high>
-	    <warning_low type="float">-9000.0</warning_low>	    
+	    <maximum type="float">250.0</maximum>
+	    <minimum type="float">-250.0</minimum>
+	    <warning_high type="float">225.0</warning_high>
+	    <warning_low type="float">-225.0</warning_low>	    
+	    <focus_lock>
+	      <minimum_step_um type="float">0.05</minimum_step_um>
+	      <maximum_step_um type="float">0.25</maximum_step_um>
+	    </focus_lock>
 	  </z_stage>
 	</devices>
       </configuration>
@@ -583,9 +587,9 @@
             <configuration>
                 <ir_laser type="string">none_irlaser</ir_laser>
                 <ir_power type="int">10</ir_power>
-                <lock_modes type="string">NoLockMode</lock_modes>
+                <lock_modes type="string">MotorizedZLockMode,NoLockMode</lock_modes>
                 <qpd type="string">uc480_camera</qpd>
-				<z_stage type="string">none_zstage</z_stage>
+				<z_stage type="string">tiger_controller.z_stage</z_stage>
                 <parameters>
                     <find_sum>
                         <step_size type="float">2.0</step_size>

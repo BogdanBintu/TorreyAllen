@@ -42,7 +42,8 @@ class LockControl(QtCore.QObject):
         return self.lock_mode.getLockTarget()
 
     def getQPDSumSignal(self):
-        return self.lock_mode.getQPDState()["sum"]
+        qpd_state = self.lock_mode.getQPDState()
+        return 0.0 if qpd_state is None else qpd_state["sum"]
 
     def handleCheckFocusLock(self):
         """
@@ -56,12 +57,12 @@ class LockControl(QtCore.QObject):
         else:
             self.current_state["num_checks"] -= 1
 
-            # Start a scan if we still don't have a good lock.
+            # Start a scan if we still don't have a good lock and the mode supports it.
             if (self.current_state["num_checks"] == 0):
                 tcp_message = self.current_state["tcp_message"]
             
                 # Start (find offset) scan mode.
-                if tcp_message.getData("focus_scan"):
+                if tcp_message.getData("focus_scan") and self.lock_mode.canScanForFocus():
                     slb_dict = {"scan_range" : tcp_message.getData("scan_range")}
                     if tcp_message.getData("z_center") is not None:
                         slb_dict["z_center"] = tcp_message.getData("z_center")
@@ -105,7 +106,7 @@ class LockControl(QtCore.QObject):
                 raise Exception("No response handling for " + tcp_message.getType())
 
             # Relock if we were locked.
-            if self.current_state["locked"]:
+            if self.current_state["locked"] and not self.lock_mode.amLocked():
                 self.startLock(lock_target = self.current_state["lock_target"])
 
             # This lets HAL know we have handled this message.
@@ -151,6 +152,8 @@ class LockControl(QtCore.QObject):
         if self.offset_fp is not None:
             frame_number = frame.frame_number + 1
             pos_dict = self.lock_mode.getQPDState()
+            if pos_dict is None:
+                pos_dict = {"is_good": False, "offset": float("nan"), "sum": 0.0}
             is_good = int(pos_dict["is_good"])
             offset = pos_dict["offset"]
             power = pos_dict["sum"]
@@ -261,7 +264,10 @@ class LockControl(QtCore.QObject):
                     tcp_message.addResponse("focus_status", True)
                     tcp_message.addResponse("found_sum", self.getQPDSumSignal())
 
-                # If not, start scanning.
+                elif not self.lock_mode.canScanForFocus():
+                    tcp_message.addResponse("focus_status", False)
+
+                # If the mode supports it, look for sufficient signal.
                 else:
                      
                     # Record current state.

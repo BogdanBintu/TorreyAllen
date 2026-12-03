@@ -40,6 +40,7 @@ class FocusLockView(halDialog.HalDialog):
         self.current_mode = None
         self.modes = []
         self.parameters = params.StormXMLObject()
+        self.qpd_minimum_sum = None
 
         self.ui = focuslockUi.Ui_Dialog()
         self.ui.setupUi(self)
@@ -164,6 +165,10 @@ class FocusLockView(halDialog.HalDialog):
     def newParameters(self, parameters):
         for attr in params.difference(parameters, self.parameters):
             self.parameters.setv(attr, parameters.get(attr))
+        if self.qpd_minimum_sum is not None:
+            for pname in (lockModes.LockedMixin.lm_pname, lockModes.ScanMixin.sm_pname):
+                if self.parameters.get(pname + ".minimum_sum") == -1.0:
+                    self.parameters.setv(pname + ".minimum_sum", self.qpd_minimum_sum)
         self.lock_display.newParameters(parameters)
         for mode in self.modes:
             mode.newParameters(self.parameters)
@@ -175,9 +180,7 @@ class FocusLockView(halDialog.HalDialog):
         # parameter as the minimum sum.
         #
         if (name == "qpd"):
-            for pname in [lockModes.LockedMixin.lm_pname, lockModes.ScanMixin.sm_pname]:
-                if (self.parameters.get(pname + ".minimum_sum") == -1.0):
-                    self.parameters.setv(pname + ".minimum_sum", functionality.getParameter("sum_warning_low"))
+            self.qpd_minimum_sum = functionality.getParameter("sum_warning_low")
 
         self.lock_display.setFunctionality(name, functionality)
 

@@ -22,6 +22,10 @@ class TigerMoveError(RuntimeError):
     pass
 
 
+class TigerPositionBusy(TigerMoveError):
+    """The axis resumed motion while its position was being checked."""
+
+
 class Tiger(RS232.RS232):
     """
     Tiger controller interface class.
@@ -67,8 +71,42 @@ class Tiger(RS232.RS232):
             if self.serial_failed:
                 raise TigerSerialError("Tiger reply stream is unsynchronized; restart HAL before sending commands")
             if self.fast_serial and self.single_line_command.match(command):
-                return self.fastCommWithResp(command)
-            return super().commWithResp(command)
+                reply = self.fastCommWithResp(command)
+            else:
+                reply = super().commWithResp(command)
+            if command.upper().split() == ["W", "Z"] and re.match(r"\n*[ \t]*(?::A[ \t]*)?\r", reply or ""):
+                return self.retryZReadback(command)
+            return reply
+
+    def retryZReadback(self, command):
+        """Resolve one acknowledgement-only W Z reply with read-only commands."""
+        acquisitionTiming.event("Tiger retry Z readback")
+        # Drain a possible delayed WHERE reply before the distinct status
+        # reply. Only then is it safe to request a fresh position.
+        status_command = "RS Z?"
+        try:
+            self.sendCommand(status_command)
+            deadline = time.monotonic() + self.serial_response_timeout
+            status_reply = self.readFastReply(status_command, deadline)
+            try:
+                busy = self.busyFromReply("Z", status_reply)
+            except TigerMoveError:
+                self.positionFromReply("Z", status_reply)
+                busy = self.busyFromReply("Z", self.readFastReply(status_command, deadline))
+        except (TigerMoveError, OSError) as error:
+            self.serial_failed = True
+            raise TigerSerialError("Could not synchronize the Tiger after an empty Z reply; restart HAL") from error
+
+        if busy:
+            raise TigerPositionBusy("Tiger Z is busy during the position retry")
+
+        try:
+            reply = self.fastCommWithResp(command)
+            self.positionFromReply("Z", reply)
+        except (TigerMoveError, OSError) as error:
+            self.serial_failed = True
+            raise TigerSerialError("Retry returned no usable Tiger Z position; restart HAL") from error
+        return reply
 
     def fastCommWithResp(self, command):
         """Read a whole CR-terminated reply without the fixed 100 ms sleep.
@@ -80,7 +118,9 @@ class Tiger(RS232.RS232):
         The caller still owns the normal controller mutex.
         """
         self.sendCommand(command)
-        deadline = time.monotonic() + self.serial_response_timeout
+        return self.readFastReply(command, time.monotonic() + self.serial_response_timeout)
+
+    def readFastReply(self, command, deadline):
         response = bytearray()
         while time.monotonic() < deadline:
             chunk = self.tty.read_until(expected=b"\r")
@@ -109,13 +149,19 @@ class Tiger(RS232.RS232):
         return self._moveAxesAndWait({"X": x, "Y": y, "Z": z}, poll_interval,
                                     timeout, settle_time, tolerance)
 
+    def moveZAndWait(self, z, poll_interval=0.020, timeout=2.0,
+                     settle_time=0.080, tolerance=0.1):
+        """Move only motorized Z, in hardware microns."""
+        return self._moveAxesAndWait({"Z": z}, poll_interval, timeout, settle_time, tolerance)["z"]
+
     @staticmethod
     def checkMoveAck(reply, description):
         # Tiger may acknowledge a successful write with just a terminator.
         if reply is None or reply.strip() not in ("", ":A"):
             raise TigerMoveError("Tiger rejected {}: {!r}".format(description, reply))
 
-    def _moveAxesAndWait(self, targets, poll_interval, timeout, settle_time, tolerance):
+    def _moveAxesAndWait(self, targets, poll_interval, timeout, settle_time, tolerance,
+                         wait_for_tolerance=False):
         """Caller holds the controller mutex for this entire worker task.
 
         RS axis? requires Tiger 2.8+. Do not query position during motion, or
@@ -131,12 +177,14 @@ class Tiger(RS232.RS232):
 
         with acquisitionTiming.span(label + " move and wait", **{axis.lower(): value for axis, value in targets.items()}):
             deadline = time.monotonic() + timeout
-            self.checkMoveAck(self.goAbsolute(targets["X"], targets["Y"]), "XY move")
+            if "X" in targets:
+                self.checkMoveAck(self.goAbsolute(targets["X"], targets["Y"]), "XY move")
             if "Z" in targets:
                 # Separate acknowledged commands work across Tiger cards. Z
                 # starts before status polling, so it overlaps the XY move.
                 self.checkMoveAck(self.zMoveTo(targets["Z"]), "motorized Z move")
             idle_since = None
+            last_mismatch = None
             while time.monotonic() < deadline:
                 # Materialize every query: all() on a generator could skip Y/Z.
                 busy = [self.axisIsBusy(axis) for axis in axes]
@@ -147,27 +195,52 @@ class Tiger(RS232.RS232):
                     if idle_since is None:
                         idle_since = now
                     if now - idle_since >= settle_time:
-                        pos = self.axesPositionStrict(axes)
+                        try:
+                            pos = self.axesPositionStrict(axes)
+                        except TigerPositionBusy:
+                            # The recovery status check saw motion resume.
+                            # Start a new idle interval before polling position.
+                            idle_since = None
+                            pos = None
                         if time.monotonic() >= deadline:
                             break
-                        for axis, target in targets.items():
-                            if abs(pos[axis.lower()] - target) > tolerance:
-                                raise TigerMoveError(
-                                    "{} stopped outside {:.3f} um tolerance on {}: target {:.3f}, "
-                                    "actual {:.3f}".format(label, tolerance, axis, target, pos[axis.lower()]))
-                        acquisitionTiming.event(label + " stage ready", **pos)
-                        return pos
+                        if pos is not None:
+                            for axis, target in targets.items():
+                                actual = pos[axis.lower()]
+                                if abs(actual - target) > tolerance:
+                                    last_mismatch = (axis, target, actual)
+                                    break
+                            else:
+                                acquisitionTiming.event(label + " stage ready", **pos)
+                                return pos
+                            if not wait_for_tolerance:
+                                break
+                            # Z can report idle while the servo is still settling.
+                            # Wait before checking again, with no additional move command.
+                            idle_since = time.monotonic()
                 else:
                     idle_since = None
                 remaining = deadline - time.monotonic()
                 if remaining > 0:
                     time.sleep(min(poll_interval, remaining))
+            if last_mismatch is not None:
+                axis, target, actual = last_mismatch
+                if wait_for_tolerance:
+                    raise TigerMoveError(
+                        "{} did not settle within {:.3f} um after {:.3f} seconds: target {:.3f}, "
+                        "last idle position {:.3f}".format(axis, tolerance, timeout, target, actual))
+                raise TigerMoveError(
+                    "{} stopped outside {:.3f} um tolerance on {}: target {:.3f}, "
+                    "actual {:.3f}".format(label, tolerance, axis, target, actual))
             raise TigerMoveError(label + " move did not complete within {:.3f} seconds".format(timeout))
 
     def axisIsBusy(self, axis):
         if axis not in ("X", "Y", "Z"):
             raise ValueError("Stage busy query requires X, Y or Z")
-        reply = self.commWithResp("RS {}?".format(axis))
+        return self.busyFromReply(axis, self.commWithResp("RS {}?".format(axis)))
+
+    @staticmethod
+    def busyFromReply(axis, reply):
         match = re.fullmatch(r"(?:\s*:A)?\s*(?:" + axis + r"\s*=\s*)?([BN])\s*", reply or "")
         if match is None:
             raise TigerMoveError("Invalid {} busy reply: {!r}".format(axis, reply))
@@ -185,22 +258,24 @@ class Tiger(RS232.RS232):
         for axis in axes:
             if axis not in ("X", "Y", "Z"):
                 raise ValueError("Stage position query requires X, Y or Z")
-            reply = self.commWithResp("W " + axis)
-            text = (reply or "").strip()
-            if text.startswith(":A"):
-                text = text[2:].strip()
-            if text.startswith(axis + "="):
-                text = text[2:].strip()
-            try:
-                value = float(text) * self.unit_to_um
-                if not math.isfinite(value):
-                    raise ValueError("Nonfinite position")
-            except ValueError:
-                raise TigerMoveError("Invalid {} position reply: {!r}".format(axis, reply))
-            pos[axis.lower()] = value
+            pos[axis.lower()] = self.positionFromReply(axis, self.commWithResp("W " + axis))
         for axis, value in pos.items():
             setattr(self, axis, value)
         return pos
+
+    def positionFromReply(self, axis, reply):
+        text = (reply or "").strip()
+        if text.startswith(":A"):
+            text = text[2:].strip()
+        if text.startswith(axis + "="):
+            text = text[2:].strip()
+        try:
+            value = float(text) * self.unit_to_um
+            if not math.isfinite(value):
+                raise ValueError("Nonfinite position")
+        except ValueError as error:
+            raise TigerMoveError("Invalid {} position reply: {!r}".format(axis, reply)) from error
+        return value
 
     def goRelative(self, x, y):
         self.commWithResp("R X={0:.1f} Y={1:.1f}".format(x * self.um_to_unit, y * self.um_to_unit))
@@ -211,7 +286,7 @@ class Tiger(RS232.RS232):
         vy = y_speed * self.um_to_unit * 1.0e-3
         self.commWithResp("VE X={0:.3f} Y={1:.3f}".format(vx, vy))
 
-    def joystickOnOff(self, on):
+    def joystickOnOff(self, on, keep_z_motor=False):
         # This also turns off the stage motors to disable position
         # feedback control during movies.
         if on:
@@ -223,7 +298,7 @@ class Tiger(RS232.RS232):
         else:
             try:
                 self.commWithResp("J X- Y-")
-                self.commWithResp("MC X- Y- Z-")
+                self.commWithResp("MC X- Y- Z+" if keep_z_motor else "MC X- Y- Z-")
             except:
                 print("Failed communication...")
 
@@ -290,7 +365,7 @@ class Tiger(RS232.RS232):
         return self.commWithResp("S Z={0:.6f}".format(z_vel))
         
     def zZero(self):
-        self.commWithResp("H Z")
+        return self.commWithResp("H Z")
     def goZRelative(self, z):
         self.commWithResp("R Z={0:.1f}".format(z * self.um_to_unit))
 

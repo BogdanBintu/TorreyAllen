@@ -210,12 +210,19 @@ class LockedMixin(object):
     def getLockTarget(self):
         return self.lm_target
         
+    def hasGoodSignal(self, qpd_state):
+        return (qpd_state["is_good"] and qpd_state["sum"] > self.lm_min_sum and
+                math.isfinite(qpd_state["offset"]))
+
+    def applyCorrection(self, delta_z):
+        LockMode.z_stage_functionality.goRelative(delta_z)
+
     def handleQPDUpdate(self, qpd_state):
         if hasattr(super(), "handleQPDUpdate"):
             super().handleQPDUpdate(qpd_state)
 
         if (self.behavior == self.lm_mode_name):
-            if qpd_state["is_good"] and (qpd_state["sum"] > self.lm_min_sum):
+            if self.hasGoodSignal(qpd_state):
                 diff = (qpd_state["offset"] - self.lm_target)
                 if (abs(diff) < self.lm_offset_threshold):
                     self.lm_buffer[self.lm_counter] = 1
@@ -225,7 +232,7 @@ class LockedMixin(object):
                 # Simple proportional control.
                 #dz = -1.0 * self.lm_gain * diff
                 dz = self.controlFn(diff)
-                LockMode.z_stage_functionality.goRelative(dz)
+                self.applyCorrection(dz)
             else:
                 self.lm_buffer[self.lm_counter] = 0
 
@@ -511,6 +518,9 @@ class LockMode(QtCore.QObject):
         Modes without any of the mixins cannot handle TCP messages.
         """
         return False
+
+    def canScanForFocus(self):
+        return False
     
     def getName(self):
         """
@@ -615,6 +625,9 @@ class JumpLockMode(LockMode, FindSumMixin, LockedMixin, ScanMixin):
         Modes with (all) of the mixins can handle TCP messages.
         """
         return True
+
+    def canScanForFocus(self):
+        return True
     
     def handleJump(self, jumpsize):
         """
@@ -699,6 +712,59 @@ class AlwaysOnLockMode(AutoLockMode):
         if self.aolm_film_on:
             self.aolm_film_on = False
             self.stopLock()
+
+
+class MotorizedZLockMode(LockMode, LockedMixin):
+    """Hold the IR offset selected by Lock whenever the motorized axis is free."""
+
+    def __init__(self, **kwds):
+        super().__init__(**kwds)
+        self.name = "Always On"
+        self.capture_target = False
+
+    def shouldEnableLockButton(self):
+        return True
+
+    def canHandleTCPMessages(self):
+        return True
+
+    def startLock(self, target=None):
+        super().startLock()
+        LockMode.z_stage_functionality.setFocusLockActive(True)
+        self.capture_target = target is None
+        if target is not None:
+            self.setLockTarget(target)
+
+    def stopLock(self):
+        LockMode.z_stage_functionality.setFocusLockActive(False)
+        super().stopLock()
+
+    def setLockTarget(self, target):
+        self.capture_target = False
+        super().setLockTarget(target)
+
+    def handleJump(self, jumpsize):
+        stage = LockMode.z_stage_functionality
+        if not stage.focusIsSuspended():
+            stage.goRelative(jumpsize)
+            if self.amLocked():
+                self.startLock()
+
+    def handleQPDUpdate(self, qpd_state):
+        if self.amLocked():
+            stage = LockMode.z_stage_functionality
+            if stage.focusIsSuspended() or (self.capture_target and not self.hasGoodSignal(qpd_state)):
+                LockMode.qpd_state = qpd_state
+                self.lm_buffer.fill(0)
+                if self.good_lock:
+                    self.setLockStatus(False)
+                return
+            if self.capture_target:
+                self.setLockTarget(qpd_state["offset"])
+        super().handleQPDUpdate(qpd_state)
+
+    def applyCorrection(self, delta_z):
+        LockMode.z_stage_functionality.correctFocus(delta_z)
 
 
 class OptimalLockMode(AlwaysOnLockMode):
