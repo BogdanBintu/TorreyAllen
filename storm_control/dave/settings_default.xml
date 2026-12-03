@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="ISO-8859-1"?>
 <settings>
   <directory type="string">C:\Data\</directory>
+  <!-- Set False to ignore both legacy error files during encoder scans. -->
+  <check_legacy_acquisition_errors type="boolean">True</check_legacy_acquisition_errors>
 </settings>

@@ -140,7 +140,7 @@ class TigerStageFunctionality(stageModule.StageFunctionalityNF):
         #time_estimate = math.sqrt(dx*dx + dy*dy)/self.max_velocity/0.75 + 1.0
         vx,vy=vx*1000.,vy*1000.
         
-        time_estimate = max(np.abs(dx)/vx,np.abs(dy)/vy)+2.5
+        time_estimate = max(np.abs(dx)/vx,np.abs(dy)/vy)+1.0
         #print("> stage move time estimate is {0:.3f} seconds".format(time_estimate))
         return time_estimate
 

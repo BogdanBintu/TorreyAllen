@@ -158,12 +158,15 @@ class Dave(QtWidgets.QMainWindow):
     @hdebug.debug
     def __init__(self, parameters, parent = None):
         QtWidgets.QMainWindow.__init__(self, parent)
-        fl_DAQ = r'C:\Data\errorDAQ.txt'
-        fl_Stage = r'C:\Data\errorStage.txt'
-        for fl in [fl_DAQ,fl_Stage]:
-            fid = open(fl,'w')
-            fid.write('False')
-            fid.close()
+        self.check_legacy_acquisition_errors = parameters.get("check_legacy_acquisition_errors", True)
+        if not isinstance(self.check_legacy_acquisition_errors, bool):
+            raise ValueError("check_legacy_acquisition_errors must use type=\"boolean\"")
+        if self.check_legacy_acquisition_errors:
+            for filename in (r'C:\Data\errorDAQ.txt', r'C:\Data\errorStage.txt'):
+                with open(filename, 'w') as handle:
+                    handle.write('False')
+        else:
+            print("Dave: legacy DAQ/stage error-file checks disabled", flush=True)
         # General.
         self.directory = ""
         self.notifier = notifications.Notifier("", "", "", "")
@@ -413,49 +416,43 @@ class Dave(QtWidgets.QMainWindow):
         if self.test_mode:
             self.ui.commandSequenceTreeView.updateEstimates()
 
-        # Increment command to the next valid command / action.
-        #BB: modify here
-        #
-        fl_DAQ = r'C:\Data\errorDAQ.txt'
-        fl_Stage = r'C:\Data\errorStage.txt'
-        for fl in [fl_DAQ,fl_Stage]:
-            if not os.path.exists(fl):
-                fid =  open(fl,'w')
-                fid.write('False')
-                fid.close()
-        
-        errorDAQ = eval([ln for ln in open(fl_DAQ,'r')][0])
-        errorStage = eval([ln for ln in open(fl_Stage,'r')][0])
-        
-        if errorDAQ:
-            next_command = self.ui.commandSequenceTreeView.getCurrentItem()
-            currentDT = datetime.datetime.now()
-            print(str(currentDT))
-        
-        if errorStage:
-            self.num_prev_2 = getattr(self,"num_prev_2",0)
-            if self.num_prev_2<5:
-                next_command = self.ui.commandSequenceTreeView.getPreviousItem(index=2)
-                self.prev_command = getattr(self,"prev_command",'')
-                if self.prev_command==next_command:
-                    self.num_prev_2+=1 
-                currentDT = datetime.datetime.now()
-                print(str(currentDT))
-                for fl in [fl_DAQ,fl_Stage]:
-                    fid =  open(fl,'w')
-                    fid.write('False')
-                    fid.close()
-                self.prev_command = next_command
-            else:
-                self.num_prev_2=0
-                for fl in [fl_DAQ,fl_Stage]:
-                    fid =  open(fl,'w')
-                    fid.write('False')
-                    fid.close()
-                next_command = self.ui.commandSequenceTreeView.getNextItem()
-        if not errorDAQ and not errorStage:
-            next_command = self.ui.commandSequenceTreeView.getNextItem()
-        
+        # Legacy HAL modules signal DAQ/focus-lock problems through these files.
+        # A true flag used to repeat the current action or rewind two actions,
+        # which could image one FOV indefinitely and overwrite its movie.
+        # Pause on the current action so the operator can inspect the failure.
+        # Validation has no hardware acquisition; abort must always finish.
+        if (self.check_legacy_acquisition_errors and not self.test_mode and
+                not self.ui.commandSequenceTreeView.aborted):
+            problems = []
+            for filename in (r'C:\Data\errorDAQ.txt', r'C:\Data\errorStage.txt'):
+                try:
+                    with open(filename, 'r') as handle:
+                        value = handle.read().strip()
+                except FileNotFoundError:
+                    continue
+                except OSError as error:
+                    problems.append("Cannot read {}: {}".format(filename, error))
+                    continue
+                if value == 'True':
+                    problems.append(filename + " contains True")
+                elif value != 'False':
+                    problems.append(filename + " must contain True or False")
+            if problems:
+                current_action = self.ui.commandSequenceTreeView.getCurrentItem().getDaveAction()
+                message = ("Acquisition paused after {}.\n\n{}\n\n"
+                           "The current command has been retained. No automatic retry "
+                           "or rewind was performed. Check HAL's DAQ/focus-lock output "
+                           "and the existing movie before clearing the flags and resuming. "
+                           "Resuming repeats this command; overwrite=True can replace its movie.").format(
+                               current_action.getDescriptor(), '\n'.join(problems))
+                self.handlePause()
+                self.updateRunStatusDisplay()
+                print(message, flush=True)
+                hdebug.logText(message)
+                QtWidgets.QMessageBox.warning(self, "Acquisition paused", message)
+                return
+
+        next_command = self.ui.commandSequenceTreeView.getNextItem()
         
         # Handle last command in list.
         if next_command is None:
@@ -493,8 +490,7 @@ class Dave(QtWidgets.QMainWindow):
                 self.handlePause()
 
         # Update progress bar and current command display.
-        if not errorDAQ:
-            self.updateRunStatusDisplay()
+        self.updateRunStatusDisplay()
 
     ## handleDropXML
     #

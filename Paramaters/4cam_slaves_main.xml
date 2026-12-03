@@ -193,18 +193,11 @@
     <want_bell type="boolean">True</want_bell>
   </film>
   <focuslock validate="True">
-    <calibrate validate="True">
-      <deadtime type="int">20</deadtime>
-      <frames_to_pause type="int">2</frames_to_pause>
-      <range type="float">600.0</range>
-      <step_size type="float">10.0</step_size>
-    </calibrate>
+   
     <find_sum validate="True">
       <step_size type="float">0.5</step_size>
     </find_sum>
-    <hardware_z_scan validate="True">
-      <z_offsets type="string"></z_offsets>
-    </hardware_z_scan>
+    
     <jump_size type="float">1.5</jump_size>
     <locked validate="True">
       <buffer_length type="int">5</buffer_length>
@@ -213,12 +206,6 @@
       <minimum_sum type="float">-1.0</minimum_sum>
       <offset_threshold type="float">750.0</offset_threshold>
     </locked>
-    <optimal_mode validate="True">
-      <bracket_step type="float">1000.0</bracket_step>
-      <quality_threshold type="float">0.0</quality_threshold>
-      <scan_hold type="int">10</scan_hold>
-      <scan_step type="float">100.0</scan_step>
-    </optimal_mode>
     <scan validate="True">
       <minimum_sum type="float">10000.0</minimum_sum>
       <offset_threshold type="float">750.0</offset_threshold>
