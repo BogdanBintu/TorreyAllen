@@ -188,6 +188,10 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
             self.focus_move_tolerance = settings.get("move_tolerance_um", 0.5)
             if not 0.0 < self.focus_move_tolerance < math.inf:
                 raise ValueError("Motorized focus lock move_tolerance_um must be finite and positive")
+            self.focus_settle_time = settings.get("move_settle_ms", 80.0) / 1000.0
+            if not 0.0 <= self.focus_settle_time < math.inf:
+                raise ValueError("Motorized focus lock move_settle_ms must be finite and nonnegative")
+            self.focus_check_move_tolerance = settings.get("check_move_tolerance", True)
         self.move_velocity = float(velocity)
         if not math.isfinite(self.move_velocity) or self.move_velocity <= 0:
             raise ValueError("Motorized Z positioning velocity must be finite and positive")
@@ -273,7 +277,9 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
             target = min(self.maximum, max(self.minimum, start_z + step))
             if target != start_z:
                 self.invalidateEncoderRange()
-                actual_z = self.z_stage.moveZAndWait(-target, tolerance=self.focus_move_tolerance)
+                actual_z = self.z_stage.moveZAndWait(-target, settle_time=self.focus_settle_time,
+                                                     tolerance=self.focus_move_tolerance,
+                                                     check_tolerance=self.focus_check_move_tolerance)
                 self.setHardwarePosition(actual_z)
                 self.feedbackTarget(self.z_position)
         except tiger.TigerPositionBusy:

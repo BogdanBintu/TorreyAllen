@@ -150,9 +150,10 @@ class Tiger(RS232.RS232):
                                     timeout, settle_time, tolerance)
 
     def moveZAndWait(self, z, poll_interval=0.020, timeout=2.0,
-                     settle_time=0.080, tolerance=0.1):
-        """Move only motorized Z, in hardware microns."""
-        return self._moveAxesAndWait({"Z": z}, poll_interval, timeout, settle_time, tolerance)["z"]
+                     settle_time=0.080, tolerance=0.1, check_tolerance=True):
+        """Move motorized Z and read its position once idle, in hardware microns."""
+        return self._moveAxesAndWait({"Z": z}, poll_interval, timeout, settle_time, tolerance,
+                                    check_tolerance=check_tolerance)["z"]
 
     @staticmethod
     def checkMoveAck(reply, description):
@@ -161,7 +162,7 @@ class Tiger(RS232.RS232):
             raise TigerMoveError("Tiger rejected {}: {!r}".format(description, reply))
 
     def _moveAxesAndWait(self, targets, poll_interval, timeout, settle_time, tolerance,
-                         wait_for_tolerance=False):
+                         wait_for_tolerance=False, check_tolerance=True):
         """Caller holds the controller mutex for this entire worker task.
 
         RS axis? requires Tiger 2.8+. Do not query position during motion, or
@@ -183,6 +184,7 @@ class Tiger(RS232.RS232):
                 # Separate acknowledged commands work across Tiger cards. Z
                 # starts before status polling, so it overlaps the XY move.
                 self.checkMoveAck(self.zMoveTo(targets["Z"]), "motorized Z move")
+
             idle_since = None
             last_mismatch = None
             while time.monotonic() < deadline:
@@ -207,7 +209,7 @@ class Tiger(RS232.RS232):
                         if pos is not None:
                             for axis, target in targets.items():
                                 actual = pos[axis.lower()]
-                                if abs(actual - target) > tolerance:
+                                if check_tolerance and abs(actual - target) > tolerance:
                                     last_mismatch = (axis, target, actual)
                                     break
                             else:
@@ -353,6 +355,9 @@ class Tiger(RS232.RS232):
         try:
             temp = self.commWithResp("W Z")
             new_z = float(temp.split(" ")[1])*self.unit_to_um
+        except TigerPositionBusy:
+            # Keep the last position until the next display poll.
+            pass
         except ValueError:
             print("Tiger.zPosition(): could not parse -", temp, "-")            
         self.z = new_z

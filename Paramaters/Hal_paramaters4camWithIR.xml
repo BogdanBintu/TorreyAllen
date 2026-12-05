@@ -411,8 +411,10 @@
 	    <warning_high type="float">225.0</warning_high>
 	    <warning_low type="float">-225.0</warning_low>	    
 	    <focus_lock>
-	      <minimum_step_um type="float">0.05</minimum_step_um>
-	      <maximum_step_um type="float">0.25</maximum_step_um>
+	      <minimum_step_um type="float">0.1</minimum_step_um>
+	      <maximum_step_um type="float">2.00</maximum_step_um>
+		  <move_settle_ms type="float">30.0</move_settle_ms>
+		  <check_move_tolerance type="boolean">False</check_move_tolerance>
 	    </focus_lock>
 	  </z_stage>
 	</devices>
@@ -568,12 +570,12 @@
                 <camera_id type="int">1</camera_id>
                 <ini_file type="string">uc480_settings.ini</ini_file>
                 <offset_file type="string">C:\TorreyAllen\Paramaters\IRcam_offsets.txt</offset_file>
-                <sigma type="float">7</sigma>
+                <sigma type="float">15</sigma>
                 <uc480_dll type="string">C:\Windows\System32\uc480_64.dll</uc480_dll>
-                <x_width type="int">308</x_width>
-                <y_width type="int">244</y_width>
+                <x_width type="int">640</x_width>
+                <y_width type="int">240</y_width>
                 <use_storm_analysis type="boolean">True</use_storm_analysis>
-                <units_to_microns type="float">0.05</units_to_microns> 
+                <units_to_microns type="float">0.1</units_to_microns> 
                 <pixel_clock type="int">5</pixel_clock>
                 <!-- Units_to microns: 0.25-25X,0.05 negative is because in the current setup the spots 
                     get closer as the objective approaches the coverslip. It should be positive 
@@ -595,13 +597,14 @@
                         <step_size type="float">2.0</step_size>
                     </find_sum>
                     <locked>
-                        <buffer_length type="int">5</buffer_length>
-                        <offset_threshold type="float">750</offset_threshold>
+                        <buffer_length type="int">3</buffer_length>
+						<lock_gain type="float">1.0</lock_gain>
+                        <offset_threshold type="float">1000</offset_threshold>
                     </locked>
                     <scan> <!-- from MF6 -->
                         <minimum_sum type="float">10000</minimum_sum>
                         <scan_step type="float">1.5</scan_step>
-                        <offset_threshold type="float">750</offset_threshold>
+                        <offset_threshold type="float">1000</offset_threshold>
                     </scan>
                     <jump_size type="float">1.5</jump_size>
                 </parameters>
