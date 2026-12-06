@@ -14,8 +14,11 @@ import ctypes.util
 import ctypes.wintypes
 import numpy
 import os
-
+from pathlib import Path
+import tempfile
 import time
+
+import tifffile
 
 import storm_control.sc_library.hdebug as hdebug
 
@@ -94,7 +97,7 @@ class Camera(Handle):
     """
     UC480 Camera Interface Class
     """
-    def __init__(self, camera_id, ini_file = "uc480_settings.ini"):
+    def __init__(self, camera_id, ini_file = "uc480_settings.ini", transpose = False):
         super().__init__(camera_id)
         # Initialize sdk and camera.
         self.camera_id = int(camera_id)-1 #camera id in the list
@@ -109,9 +112,9 @@ class Camera(Handle):
 
         self.im_width = self.info.nMaxWidth
         self.im_height = self.info.nMaxHeight
-        self.transpose = False
+        self.transpose = transpose
         if self.transpose:
-            self.im_width,self.im_height=self.im_height,self.im_width
+            self.im_width, self.im_height = self.im_height, self.im_width
         # Initialize some general camera settings.
         self.camera.exposure_time_us = 30000  # set exposure to 30 ms
         self.camera.frames_per_trigger_zero_for_unlimited = 0  # start camera in continuous mode
@@ -153,12 +156,13 @@ class Camera(Handle):
                 frame = self.camera.get_pending_frame_or_null()
         except:
             print("Failed at most important step?")
+        self.has_new_frame = frame is not None
         if frame is not None:
-            self.data = numpy.copy(frame.image_buffer)
-            self.data = numpy.clip(self.data,0,255).astype(numpy.uint8)
+            self.raw_data = numpy.copy(frame.image_buffer)
+            self.data = numpy.clip(self.raw_data,0,255).astype(numpy.uint8)
             #print(self.data.shape)
             if self.transpose:
-               self.data = self.data.T
+                self.data = numpy.ascontiguousarray(self.data.T)
             #print(self.data.shape)
         return self.data
 
@@ -189,14 +193,11 @@ class Camera(Handle):
         x_start = int(x_start)
         y_start = int(y_start)
         self.stopCapture()
-        #if self.transpose:
-        #    self.camera.roi = (x_start, y_start, int(x_start+height), int(y_start+width))
-        #else:
         self.camera.roi = (x_start, y_start, int(x_start+width), int(y_start+height))
         self.im_width = self.camera.image_width_pixels
         self.im_height = self.camera.image_height_pixels
         if self.transpose:
-            self.im_width,self.im_height=self.im_height,self.im_width
+            self.im_width, self.im_height = self.im_height, self.im_width
         print(self.im_width,self.im_height)
         self.setBuffers()
         self.startCapture()
@@ -206,6 +207,8 @@ class Camera(Handle):
         Based on the AOI, create the internal buffer that the camera will use and
         the intermediate buffer that we will copy the data from the camera into.
         """
+        self.has_new_frame = False
+        self.raw_data = None
         self.data = numpy.zeros((self.im_height, self.im_width), dtype = numpy.uint8)
 
     def setFrameRate(self, frame_rate = 30, verbose = False):
@@ -273,11 +276,13 @@ class CameraQPD(object):
                  sigma = None,
                  x_width = None,
                  y_width = None,
+                 transpose = False,
                  **kwds):
         super().__init__(**kwds)
 
         self.allow_single_fits = allow_single_fits
         self.background = background
+        self.background_reference = None
         self.fit_mode = 1
         self.fit_size = int(1.5 * sigma)
         self.image = None
@@ -288,13 +293,12 @@ class CameraQPD(object):
         self.y_off1 = 0.0
         self.x_off2 = 0.0
         self.y_off2 = 0.0
-        self.zero_dist = 0.5 * x_width
 
         # Add path information to files that should be in the same directory.
         ini_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), ini_file)
 
         # Open camera
-        self.cam = Camera(camera_id, ini_file = ini_file)
+        self.cam = Camera(camera_id, ini_file = ini_file, transpose = transpose)
 
         # Set timeout
         #self.cam.setTimeout(1000)
@@ -312,12 +316,18 @@ class CameraQPD(object):
         self.cam.setPixelClock(pixel_clock)
         self.cam.setFrameRate(verbose = True)
 
-        # Some derived parameters
-        self.half_x = int(self.x_width/2)
-        self.half_y = int(self.y_width/2)
-        self.X = numpy.arange(self.y_width) - 0.5*float(self.y_width)
+        # Use the dimensions reported by the camera for transposed crops.
+        fit_width = self.cam.im_width if transpose else self.x_width
+        fit_height = self.cam.im_height if transpose else self.y_width
+        self.half_x = int(fit_width // 2)
+        self.half_y = int(fit_height // 2)
+        self.right_fit_start = self.half_x if transpose else -self.half_x
+        self.X = numpy.arange(fit_height) - 0.5 * fit_height
+        self.zero_dist = 0.5 * fit_width
 
     def adjustAOI(self, dx, dy):
+        if self.cam.transpose:
+            dx, dy = dy, dx
         self.x_start += dx
         self.y_start += dy
         if(self.x_start < 0):
@@ -337,7 +347,7 @@ class CameraQPD(object):
         """
         Get the next image from the camera.
         """
-        self.image = self.cam.captureImage()#.T
+        self.image = self.cam.captureImage()
         return self.image
 
     def changeFitMode(self, mode):
@@ -359,13 +369,13 @@ class CameraQPD(object):
         data_band = data[self.half_y-15:self.half_y+15,:]
 
         # Moment for the object in the left half of the picture.
-        x = numpy.arange(self.half_x)
         data_ave = numpy.average(data_band[:,:self.half_x], axis = 0)
         power1 = numpy.sum(data_ave)
 
         dist1 = 0.0
         if (power1 > 0.0):
             total_good += 1
+            x = numpy.arange(data_ave.size)
             self.y_off1 = numpy.sum(x * data_ave) / power1 - self.half_x
             dist1 = abs(self.y_off1)
 
@@ -376,6 +386,7 @@ class CameraQPD(object):
         dist2 = 0.0
         if (power2 > 0.0):
             total_good += 1
+            x = numpy.arange(data_ave.size)
             self.y_off2 = numpy.sum(x * data_ave) / power2
             dist2 = abs(self.y_off2)
 
@@ -387,6 +398,69 @@ class CameraQPD(object):
 
     def getImage(self):
         return [self.image, self.x_off1, self.y_off1, self.x_off2, self.y_off2, self.sigma]
+
+    def getBackgroundFrame(self):
+        raw = self.cam.raw_data
+        if raw is None:
+            return None
+        if self.cam.transpose:
+            raw = raw.T
+        return raw, (self.x_start, self.y_start)
+
+    def loadBackgroundImage(self, filename):
+        filename = os.path.expanduser(os.path.expandvars(filename))
+        with tifffile.TiffFile(filename) as tiff:
+            image = tiff.asarray()
+            metadata = (tiff.shaped_metadata or ({},))[0] or {}
+        if metadata.get("hal_focus_lock_transpose", self.cam.transpose) != self.cam.transpose:
+            image = image.T
+        origin = metadata.get("hal_focus_lock_origin", (self.x_start, self.y_start))
+        self.background_reference = self.prepareBackgroundImage(image, origin)
+
+    def prepareBackgroundImage(self, image, origin):
+        expected_shape = (self.cam.im_height, self.cam.im_width)
+        if image.shape != expected_shape or image.dtype.kind not in "uif":
+            raise ValueError(f"Expected a grayscale IR background TIFF with shape {expected_shape}. Got {image.shape}.")
+        image = numpy.ascontiguousarray(image, dtype=numpy.float32)
+        if not numpy.isfinite(image).all() or numpy.any(image < 0):
+            raise ValueError("IR background pixel values must be finite and nonnegative.")
+        x_start, y_start = map(int, origin)
+        return image, (x_start, y_start)
+
+    def saveBackgroundImage(self, filename, frame):
+        image, origin = frame
+        reference = self.prepareBackgroundImage(image, origin)
+        filename = Path(filename)
+        with tempfile.TemporaryDirectory(dir=filename.parent) as temp_dir:
+            temporary_path = Path(temp_dir) / "background.tif"
+            tifffile.imwrite(temporary_path, image, photometric="minisblack", metadata={
+                "hal_focus_lock_origin": origin,
+                "hal_focus_lock_transpose": self.cam.transpose
+            })
+            temporary_path.replace(filename)
+        self.background_reference = reference
+
+    def subtractBackground(self, image, frame, reference):
+        raw, (x_start, y_start) = frame
+        background, (ref_x_start, ref_y_start) = reference
+        dx, dy = x_start - ref_x_start, y_start - ref_y_start
+        if self.cam.transpose:
+            dx, dy = dy, dx
+
+        # Match the overlapping sensor pixels if the operator moved the crop.
+        left, top = max(0, dx), max(0, dy)
+        right = min(background.shape[1], dx + raw.shape[1])
+        bottom = min(background.shape[0], dy + raw.shape[0])
+        if left >= right or top >= bottom:
+            return image
+
+        rows = slice(top - dy, bottom - dy)
+        cols = slice(left - dx, right - dx)
+        difference = numpy.subtract(raw[rows, cols], background[top:bottom, left:right],
+                                    dtype=numpy.float32)
+        corrected = image.copy()
+        corrected[rows, cols] = numpy.clip(difference, 0, 255, out=difference)
+        return corrected
 
     def getZeroDist(self):
         return self.zero_dist
@@ -434,18 +508,26 @@ class CameraQPD(object):
 
         Returns [power, total_good, offset]
         """
-        data = self.capture().copy()
+        image = self.capture()
 
-        # The power number is the sum over the camera AOI minus the background.
-        power = numpy.sum(data.astype(numpy.int64)) - self.background
+        # Keep the focus-lock sum based on the original camera signal.
+        power = numpy.sum(image, dtype=numpy.int64) - self.background
+        duplicate = power == self.last_power
+        reference = self.background_reference
+        if reference is not None:
+            duplicate = not self.cam.has_new_frame
+            frame = self.getBackgroundFrame()
+            if frame is not None:
+                self.image = self.subtractBackground(image, frame, reference)
         
         # (Simple) Check for duplicate frames.
-        if (power == self.last_power):
+        if duplicate:
             #print("> UC480-QPD: Duplicate image detected!")
             time.sleep(0.05)
             return [self.last_power, 0, 0]
 
         self.last_power = power
+        data = self.image.copy()
 
         # Determine offset by fitting gaussians to the two beam spots.
         # In the event that only beam spot can be fit then this will
@@ -517,7 +599,7 @@ class CameraQPDCorrFit(CameraQPD):
             self.y_off1 = y1 - self.half_x
             dist1 = abs(self.y_off1)
                 
-        [x2, y2, status] = self.fit_hr.findFitPeak(data[:,-self.half_x:])
+        [x2, y2, status] = self.fit_hr.findFitPeak(data[:,self.right_fit_start:])
         if status:
             total_good += 1
             self.x_off2 = x2 - self.half_y
@@ -570,7 +652,7 @@ class CameraQPDSAFit(CameraQPD):
             self.y_off1 = y1 - self.half_x
             dist1 = abs(self.y_off1)
                 
-        [x2, y2, status] = self.fit_hr.findFitPeak(data[:,-self.half_x:])
+        [x2, y2, status] = self.fit_hr.findFitPeak(data[:,self.right_fit_start:])
         if status:
             total_good += 1
             self.x_off2 = x2 - self.half_y
@@ -616,7 +698,7 @@ class CameraQPDScipyFit(CameraQPD):
             dist1 = abs(self.y_off1)
 
         # Fit second gaussian to data in the right half of the picture.
-        [max_x, max_y, params, status] = self.fitGaussian(data[:,-self.half_x:])
+        [max_x, max_y, params, status] = self.fitGaussian(data[:,self.right_fit_start:])
         if status:
             total_good += 1
             self.x_off2 = float(max_x) + params[2] - self.half_y

@@ -22,18 +22,15 @@ class LockPeakFinder(object):
         super().__init__(**kwds)
 
         self.mfit = None
+        self.mxf = None
         self.offset = offset
         self.roi_size = int(4.0 * sigma)
         self.sigma = sigma
+        self.threshold = threshold + offset
 
         # Filter for smoothing the image for peak finding.
         #
         self.fg_filter = None
-
-        self.mxf = iaUtilsC.MaximaFinder(margin = self.roi_size,
-                                         radius = 2 * self.sigma,
-                                         threshold = threshold + self.offset,
-                                         z_values = [0.0])
 
     def cleanup(self):
         if self.mfit is not None:
@@ -50,11 +47,18 @@ class LockPeakFinder(object):
         image = numpy.ascontiguousarray(image, dtype = numpy.float64)
         image += self.offset
         
-        self.mxf.resetTaken()
-
         # Create the peak fitter object, if we have not already done this.
         #
         if self.mfit is None:
+            # MaximaFinder adds one pixel to the margin at each edge.
+            # For a narrow crop, leave room for the centered fit window.
+            margin = self.roi_size
+            if min(image.shape) <= 2 * (margin + 1):
+                margin = (self.roi_size + 1) // 2
+            self.mxf = iaUtilsC.MaximaFinder(margin = margin,
+                                            radius = 2 * self.sigma,
+                                            threshold = self.threshold,
+                                            z_values = [0.0])
             background = numpy.zeros(image.shape)
 
             # Create convolution filter.
@@ -73,6 +77,7 @@ class LockPeakFinder(object):
             self.mfit.newImage(image)
 
         # Find peaks.
+        self.mxf.resetTaken()
         smoothed_image = self.fg_filter.convolve(image)
         [x, y, z, h] = self.mxf.findMaxima([smoothed_image], want_height = True)
 

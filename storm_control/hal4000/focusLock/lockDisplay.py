@@ -8,6 +8,7 @@ Hazen 04/17
 from PyQt5 import QtCore, QtGui, QtWidgets
 
 # UI.
+import storm_control.hal4000.halLib.halMessageBox as halMessageBox
 import storm_control.hal4000.qtdesigner.lockdisplay_ui as lockdisplayUi
 
 
@@ -309,6 +310,7 @@ class QQPDCamDisplay(QCamDisplay):
         super().__init__(**kwds)
         
         self.background = QtGui.QColor(0,0,0)
+        self.background_frame = None
         self.camera_image = None
         self.draw_e1 = True
         self.draw_e2 = True
@@ -339,25 +341,28 @@ class QQPDCamDisplay(QCamDisplay):
         """
         
         # Update the camera image.
+        self.background_frame = qpd_data.get("background_frame")
         np_data = qpd_data["image"]
         h, w = np_data.shape
-        self.camera_image = QtGui.QImage(np_data.data, w, h, QtGui.QImage.Format_Indexed8)
+        self.camera_image = QtGui.QImage(np_data.data, w, h, np_data.strides[0], QtGui.QImage.Format_Indexed8)
         self.camera_image.ndarray = np_data
         for i in range(256):
             self.camera_image.setColor(i, QtGui.QColor(i,i,i).rgb())
 
-        # Update display image. This is a square version of the camera image.
-        self.display_pixmap = QtGui.QPixmap(w, w)
+        # Center the camera image in a square preview.
+        side = max(w, h)
+        self.display_pixmap = QtGui.QPixmap(side, side)
         painter = QtGui.QPainter(self.display_pixmap)
 
         # Draw background.
         painter.setPen(QtGui.QColor(0,0,0))
         painter.setBrush(QtGui.QColor(0,0,0))
-        painter.drawRect(0, 0, w, w)
+        painter.drawRect(0, 0, side, side)
 
         # Draw image.
-        y_start = self.display_pixmap.height()/2 - self.camera_image.height()/2
-        destination_rect = QtCore.QRect(0, int(y_start), int(self.camera_image.width()), int(self.camera_image.height()))
+        x_start = (side - w) // 2
+        y_start = (side - h) // 2
+        destination_rect = QtCore.QRect(x_start, y_start, w, h)
         painter.drawImage(destination_rect, self.camera_image)
 
         # Draw bounding rectangle.
@@ -367,6 +372,7 @@ class QQPDCamDisplay(QCamDisplay):
             painter.setPen(pen)
             painter.setBrush(QtGui.QColor(0,0,0,0))
             painter.drawRect(destination_rect)
+        painter.end()
 
         # Update zoomed image (if necessary).
         if (self.zoom_im_x >= 0):
@@ -376,35 +382,71 @@ class QQPDCamDisplay(QCamDisplay):
         else:
             self.zoom_image = False
 
-        self.e_size = round(1.5 * qpd_data["sigma"] * float(self.width())/float(w))
+        scale_x = self.width() / side
+        scale_y = self.height() / side
+        self.e_size = round(1.5 * qpd_data["sigma"] * scale_x)
 
         # Update offsets.
         if (qpd_data["x_off1"] == 0.0):
             self.draw_e1 = False
         else:
             self.draw_e1 = True
-            self.x_off1 = ((qpd_data["y_off1"]+w/2)/float(w))*float(self.width())
-            self.y_off1 = ((qpd_data["x_off1"]+w/2)/float(w))*float(self.height())
+            self.x_off1 = (qpd_data["y_off1"] + side / 2) * scale_x
+            self.y_off1 = (qpd_data["x_off1"] + side / 2) * scale_y
             
         if (qpd_data["x_off2"] == 0.0):
             self.draw_e2 = False
         else:
             self.draw_e2 = True
-            self.x_off2 = ((qpd_data["y_off2"]+w/2)/float(w))*float(self.width())
-            self.y_off2 = ((qpd_data["x_off2"]+w/2)/float(w))*float(self.height())
+            self.x_off2 = (qpd_data["y_off2"] + side / 2) * scale_x
+            self.y_off2 = (qpd_data["x_off2"] + side / 2) * scale_y
 
         # Red dot in camera display
         self.show_dot = not self.show_dot
         
         self.update()
         
+    def mousePressEvent(self, event):
+        if (event.button() == QtCore.Qt.RightButton and
+                hasattr(self.functionality, "saveBackgroundImage")):
+            self.setFocus(QtCore.Qt.MouseFocusReason)
+            self.setToolTip(self.tooltips[int(self.adjust_mode)] + "\nPress S to save the IR background.")
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def saveBackgroundImage(self):
+        frame = self.background_frame
+        if frame is None:
+            halMessageBox.halMessageBoxInfo("Wait for an IR camera frame before saving a background.")
+            return
+
+        dialog = QtWidgets.QFileDialog(self, "Save IR Focus Lock Background", "",
+                                       "TIFF images (*.tif *.tiff)")
+        dialog.setAcceptMode(QtWidgets.QFileDialog.AcceptSave)
+        dialog.setDefaultSuffix("tif")
+        dialog.selectFile("IR_background.tif")
+        filename = dialog.selectedFiles()[0] if dialog.exec_() else ""
+        dialog.deleteLater()
+        if filename:
+            try:
+                self.functionality.saveBackgroundImage(filename, frame)
+            except (OSError, ValueError) as error:
+                halMessageBox.halMessageBoxInfo(f"Could not save the IR focus-lock background.\n{error}",
+                                                is_error=True)
+
     def keyPressEvent(self, event):
         if not self.haveFunctionality():
             return
-        
-        if self.adjust_mode:
-            which_key = event.key()
 
+        which_key = event.key()
+        if which_key == QtCore.Qt.Key_S and hasattr(self.functionality, "saveBackgroundImage"):
+            if not event.isAutoRepeat():
+                self.saveBackgroundImage()
+            event.accept()
+            return
+
+        if self.adjust_mode:
             if (which_key == QtCore.Qt.Key_Left): 
                 self.functionality.adjustAOI(self.minimum_inc, 0)
             elif (which_key == QtCore.Qt.Key_Right):
@@ -433,13 +475,13 @@ class QQPDCamDisplay(QCamDisplay):
 
         self.zoom_im_x = -1
         if self.display_pixmap and self.adjust_mode:
-            half_size = self.zoom_size / 2
+            half_size = self.zoom_size // 2
             x_bound = half_size * self.width()/self.display_pixmap.width() + 1
             y_bound = half_size * self.height()/self.display_pixmap.height() + 1
             if (event.x() >= x_bound) and (event.x() < (self.width() - x_bound)):
                 if (event.y() >= y_bound) and (event.y() < (self.height() - y_bound)):
-                    self.zoom_im_x = event.x() * self.display_pixmap.width()/self.width() - half_size
-                    self.zoom_im_y = event.y() * self.display_pixmap.height()/self.height() - half_size
+                    self.zoom_im_x = int(event.x() * self.display_pixmap.width()/self.width() - half_size)
+                    self.zoom_im_y = int(event.y() * self.display_pixmap.height()/self.height() - half_size)
                     self.zoom_x = event.x() - half_size
                     self.zoom_y = event.y() - half_size
 
@@ -456,9 +498,12 @@ class QQPDCamDisplay(QCamDisplay):
             if self.adjust_mode:
 
                 painter.setPen(QtGui.QColor(100,100,100))
-                painter.drawLine(0.0, 0.5*self.height(), self.width(), 0.5*self.height())
+                center_y = self.height() // 2
+                painter.drawLine(0, center_y, self.width(), center_y)
+                crop_width = self.width() * self.camera_image.width() / self.display_pixmap.width()
                 for mult in [0.25, 0.5, 0.75]:
-                    painter.drawLine(mult*self.width(), 0.0, mult*self.width(), self.height())
+                    guide_x = round(self.width() / 2 + (mult - 0.5) * crop_width)
+                    painter.drawLine(guide_x, 0, guide_x, self.height())
 
                 if self.zoom_image:
                     destination_rect = QtCore.QRect(self.zoom_x, self.zoom_y, self.zoom_size, self.zoom_size)
@@ -491,10 +536,11 @@ class QQPDCamDisplay(QCamDisplay):
                 # Square blue boxes for moment mode.
                 else:
                     painter.setPen(QtGui.QColor(0,0,255))
+                    diameter = 2 * self.e_size
                     if self.draw_e1:
-                        painter.drawRect(self.x_off1, self.y_off1, 2*self.e_size, 2*self.e_size)
+                        painter.drawRect(QtCore.QRectF(self.x_off1, self.y_off1, diameter, diameter))
                     if self.draw_e2:
-                        painter.drawRect(self.x_off2, self.y_off2, 2*self.e_size, 2*self.e_size)
+                        painter.drawRect(QtCore.QRectF(self.x_off2, self.y_off2, diameter, diameter))
 
             # display red dot (or not)
             if self.show_dot:

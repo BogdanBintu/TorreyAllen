@@ -1,7 +1,7 @@
 '''
-A class for serial interface to VICI Illumina valve syste with 24 valves.
-This assumes that there are 2 valves connected in seris on port 24 valve 1 ->input valve 2
-This assumes that valve 2 position 1 is total position 21.
+A class for serial interface to VICI Illumina valve syste with 10 valves.
+This assumes that there are 2 valves connected in seris on port 10 valve 1 ->input valve 2
+This assumes that valve 2 position 1 is total position 10.
 This assumes that valve 1 has been configured with id 0  and valve 2 has been given id 1.
 
 Bogdan Bintu
@@ -12,6 +12,8 @@ import string
 import time
 
 from storm_control.fluidics.valves.valve import AbstractValve
+
+Nports_eachvalve = 10
 
 class ViciValve2(AbstractValve):
     
@@ -36,7 +38,7 @@ class ViciValve2(AbstractValve):
         #
         
     def getPortCount(self):
-        return 47
+        return 2*Nports_eachvalve-1
     def get_single_valve_position(self,serial):
         time.sleep(0.5)
         self.write('CP',serial)
@@ -56,12 +58,12 @@ class ViciValve2(AbstractValve):
             serial1,serial2 = self.serials[0],self.serials[-1]
             p1 = self.get_single_valve_position(serial1)
             p2 = self.get_single_valve_position(serial2)
-            if p1<24:
+            if p1<Nports_eachvalve:
                 self.current_position = p1
             else:
                 self.current_position = p2
                 if p2>0:
-                    self.current_position += 24-1
+                    self.current_position += Nports_eachvalve-1
             self.moving = False    
             self.updated = False
         return self.current_position, self.moving
@@ -76,9 +78,9 @@ class ViciValve2(AbstractValve):
             return False
         if True:
             serial1,serial2 = self.serials[0],self.serials[-1]
-            if port_ID>=23:
-                port_ = str(port_ID+1-23).zfill(2)
-                self.write('GO24',serial1)
+            if port_ID>=Nports_eachvalve-1:
+                port_ = str(port_ID+1-(Nports_eachvalve-1)).zfill(2)
+                self.write(f'GO{Nports_eachvalve}',serial1)
                 time.sleep(0.25)
                 self.write('GO'+port_,serial2)
                 time.sleep(0.5)

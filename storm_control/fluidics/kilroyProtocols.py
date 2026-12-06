@@ -477,14 +477,17 @@ class KilroyProtocols(QtWidgets.QMainWindow):
         self.valveCommands.setEnabled(True)
         self.pumpCommands.setEnabled(True)
         
-        # Unselect all
-        self.protocolDetailsList.setCurrentRow(0)
-        self.protocolDetailsList.item(0).setSelected(False)
-    
-        # Stop timers
-        self.poll_elapsed_time_timer.stop()
-        self.elapsedTimeLabel.setText("Elapsed Time:")
-
+        
+        try:
+            # Unselect all
+            self.protocolDetailsList.setCurrentRow(0)
+            self.protocolDetailsList.item(0).setSelected(False)
+      
+            # Stop timers
+            self.poll_elapsed_time_timer.stop()
+            self.elapsedTimeLabel.setText("Elapsed Time:")
+        except:
+            pass
     # ------------------------------------------------------------------------------------
     # Display time elapsed since previous command was issued
     # ------------------------------------------------------------------------------------                       

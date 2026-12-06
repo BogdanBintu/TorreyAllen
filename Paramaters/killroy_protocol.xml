@@ -58,75 +58,28 @@
     <valve_cmd name = "Set Hyb 19">
       <valve_pos valve_ID = "1" port_ID = "19"></valve_pos>
     </valve_cmd>
-    <valve_cmd name = "Set Hyb 20">
-      <valve_pos valve_ID = "1" port_ID = "20"></valve_pos>
-    </valve_cmd>    
-    <valve_cmd name = "Set Hyb 21">
-      <valve_pos valve_ID = "1" port_ID = "21"></valve_pos>
-    </valve_cmd>
-    <valve_cmd name = "Set Hyb 22">
-      <valve_pos valve_ID = "1" port_ID = "22"></valve_pos>
-    </valve_cmd>   
-    <valve_cmd name = "Set Hyb 23">
-      <valve_pos valve_ID = "1" port_ID = "23"></valve_pos>
-    </valve_cmd>
-    <valve_cmd name = "Set Hyb 24">
-      <valve_pos valve_ID = "1" port_ID = "24"></valve_pos>
-    </valve_cmd>
-    <valve_cmd name = "Set Hyb 25">
-      <valve_pos valve_ID = "1" port_ID = "25"></valve_pos>
-    </valve_cmd>
-    <valve_cmd name = "Set Hyb 26">
-      <valve_pos valve_ID = "1" port_ID = "26"></valve_pos>
-    </valve_cmd>
-    <valve_cmd name = "Set Hyb 27">
-      <valve_pos valve_ID = "1" port_ID = "27"></valve_pos>
-    </valve_cmd>
-    <valve_cmd name = "Set Hyb 28">
-      <valve_pos valve_ID = "1" port_ID = "28"></valve_pos>
-    </valve_cmd>
-    <valve_cmd name = "Set Hyb 29">
-      <valve_pos valve_ID = "1" port_ID = "29"></valve_pos>
-    </valve_cmd>	
-    <valve_cmd name = "Set Hyb 30">
-      <valve_pos valve_ID = "1" port_ID = "30"></valve_pos>
-    </valve_cmd>	
-    <valve_cmd name = "Set Hyb 31">
-      <valve_pos valve_ID = "1" port_ID = "31"></valve_pos>
-    </valve_cmd>
-	<valve_cmd name = "Set Hyb 32">
-      <valve_pos valve_ID = "1" port_ID = "32"></valve_pos>
-    </valve_cmd>
-		<valve_cmd name = "Set Hyb 33">
-      <valve_pos valve_ID = "1" port_ID = "33"></valve_pos>
-    </valve_cmd>	
-		<valve_cmd name = "Set Hyb 34">
-      <valve_pos valve_ID = "1" port_ID = "34"></valve_pos>
-    </valve_cmd>	
-		<valve_cmd name = "Set Hyb 35">
-      <valve_pos valve_ID = "1" port_ID = "35"></valve_pos>
-    </valve_cmd>	
+    
 		
 	    <valve_cmd name = "Set Readout">
-      <valve_pos valve_ID = "1" port_ID = "31"></valve_pos>
+      <valve_pos valve_ID = "1" port_ID = "11"></valve_pos>
     </valve_cmd>
 
     <valve_cmd name = "Set Image">
-     <valve_pos valve_ID = "1" port_ID = "32"></valve_pos>
+     <valve_pos valve_ID = "1" port_ID = "12"></valve_pos>
     </valve_cmd>
   
     <valve_cmd name = "Set Wash">
-      <valve_pos valve_ID = "1" port_ID = "33"></valve_pos>
+      <valve_pos valve_ID = "1" port_ID = "13"></valve_pos>
     </valve_cmd>
 
 
 
     <valve_cmd name = "Set forma">
-      <valve_pos valve_ID = "1" port_ID = "34"></valve_pos>
+      <valve_pos valve_ID = "1" port_ID = "15"></valve_pos>
     </valve_cmd>
   
   <valve_cmd name = "Set SSC">
-      <valve_pos valve_ID = "1" port_ID = "35"></valve_pos>
+      <valve_pos valve_ID = "1" port_ID = "14"></valve_pos>
     </valve_cmd>
 	
 
@@ -138,52 +91,52 @@
   <pump_commands>
 
      <pump_cmd name = "Flow 0.5mL">
-       <pump_config position = "600" speed = "30"></pump_config>
+       <pump_config position = "600" speed = "75"></pump_config>
      </pump_cmd>
      <pump_cmd name = "Flow 1mL">
-       <pump_config position = "1200" speed = "30"></pump_config>
+       <pump_config position = "1200" speed = "75"></pump_config>
      </pump_cmd>
      <pump_cmd name = "Flow 1.5mL">
-       <pump_config position = "1800" speed = "30"></pump_config>
+       <pump_config position = "1800" speed = "75"></pump_config>
      </pump_cmd>
 
      <pump_cmd name = "Flow 1.2mL">
-       <pump_config position = "1600" speed = "30"></pump_config>
+       <pump_config position = "1600" speed = "75"></pump_config>
      </pump_cmd>
 
      <pump_cmd name = "Flow 2mL">
-       <pump_config position = "2400" speed = "30"></pump_config>
+       <pump_config position = "2400" speed = "75"></pump_config>
      </pump_cmd>
      <pump_cmd name = "Flow 3mL">
-       <pump_config position = "3600" speed = "30"></pump_config>
+       <pump_config position = "3600" speed = "75"></pump_config>
      </pump_cmd>
      <pump_cmd name = "Flow 4mL">
-       <pump_config position = "4800" speed = "30"></pump_config>
+       <pump_config position = "4800" speed = "75"></pump_config>
      </pump_cmd>
      <pump_cmd name = "Flow 5mL">
-       <pump_config position = "6000" speed = "30"></pump_config>
+       <pump_config position = "6000" speed = "75"></pump_config>
      </pump_cmd>
 
      <pump_cmd name = "Flow 0.5mL fast">
-       <pump_config position = "600" speed = "100"></pump_config>
+       <pump_config position = "600" speed = "150"></pump_config>
      </pump_cmd>
      <pump_cmd name = "Flow 1mL fast">
-       <pump_config position = "1200" speed = "100"></pump_config>
+       <pump_config position = "1200" speed = "150"></pump_config>
      </pump_cmd>
      <pump_cmd name = "Flow 1.5mL fast">
-       <pump_config position = "1800" speed = "100"></pump_config>
+       <pump_config position = "1800" speed = "150"></pump_config>
      </pump_cmd>
      <pump_cmd name = "Flow 2mL fast">
-       <pump_config position = "2400" speed = "100"></pump_config>
+       <pump_config position = "2400" speed = "150"></pump_config>
      </pump_cmd>
      <pump_cmd name = "Flow 3mL fast">
-       <pump_config position = "3600" speed = "100"></pump_config>
+       <pump_config position = "3600" speed = "150"></pump_config>
      </pump_cmd>
      <pump_cmd name = "Flow 4mL fast">
-       <pump_config position = "4800" speed = "100"></pump_config>
+       <pump_config position = "4800" speed = "150"></pump_config>
      </pump_cmd>
      <pump_cmd name = "Flow 5mL fast">
-       <pump_config position = "6000" speed = "100"></pump_config>
+       <pump_config position = "6000" speed = "150"></pump_config>
      </pump_cmd>
 
   </pump_commands>
@@ -194,7 +147,9 @@
 
     <protocol name = "Flow Wash Buffer">
         <valve duration = "5">Set Wash</valve>
-        <pump duration = "390">Flow 2mL</pump>
+        <pump duration = "200">Flow 2mL</pump>
+		<pump duration = "200">Flow 2mL</pump>
+		<pump duration = "200">Flow 2mL</pump>
     </protocol>
 	
 	

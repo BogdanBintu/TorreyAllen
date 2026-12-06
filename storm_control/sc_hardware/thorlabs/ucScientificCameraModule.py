@@ -8,6 +8,7 @@ Bogdan 01/21
 from PyQt5 import QtCore
 
 import storm_control.hal4000.halLib.halMessage as halMessage
+import storm_control.sc_library.hdebug as hdebug
 
 import storm_control.sc_hardware.baseClasses.hardwareModule as hardwareModule
 import storm_control.sc_hardware.baseClasses.lockModule as lockModule
@@ -64,6 +65,9 @@ class UC480QPDCameraFunctionality(hardwareModule.BufferedFunctionality, lockModu
         #
         if not self.scan_thread.isRunning():
             self.scan_thread.startScan()
+
+    def saveBackgroundImage(self, filename, frame):
+        self.camera.saveBackgroundImage(filename, frame)
             
     def wait(self):
         super().wait()
@@ -97,10 +101,13 @@ class UC480ScanThread(QtCore.QThread):
     def run(self):
         self.running = True
         while(self.running):
-            [power, offset, is_good] = self.camera.qpdScan(reps = self.reps)
-            [image, x_off1, y_off1, x_off2, y_off2, sigma] = self.camera.getImage()
+            with QtCore.QMutexLocker(self.device_mutex):
+                [power, offset, is_good] = self.camera.qpdScan(reps = self.reps)
+                [image, x_off1, y_off1, x_off2, y_off2, sigma] = self.camera.getImage()
+                background_frame = self.camera.getBackgroundFrame()
             self.qpd_update_signal.emit({"is_good" : is_good, # This is the flag for good fit values.
                                          "image" : image,
+                                         "background_frame" : background_frame,
                                          "offset" : offset * self.units_to_microns,
                                          "sigma" : sigma,
                                          "sum" : power,
@@ -142,6 +149,7 @@ class UC480Camera(hardwareModule.HardwareModule):
                                                        offset_file = configuration.get("offset_file"),
                                                        pixel_clock = configuration.get("pixel_clock", 30),
                                                        sigma = configuration.get("sigma"),
+                                                       transpose = configuration.get("transpose", False),
                                                        x_width = configuration.get("x_width"),
                                                        y_width = configuration.get("y_width"))
             
@@ -157,6 +165,7 @@ class UC480Camera(hardwareModule.HardwareModule):
                                                      offset_file = configuration.get("offset_file"),
                                                      pixel_clock = configuration.get("pixel_clock", 30),
                                                      sigma = configuration.get("sigma"),
+                                                     transpose = configuration.get("transpose", False),
                                                      x_width = configuration.get("x_width"),
                                                      y_width = configuration.get("y_width"))
 
@@ -170,9 +179,18 @@ class UC480Camera(hardwareModule.HardwareModule):
                                                         offset_file = configuration.get("offset_file"),
                                                         pixel_clock = configuration.get("pixel_clock", 30),
                                                         sigma = configuration.get("sigma"),
+                                                        transpose = configuration.get("transpose", False),
                                                         x_width = configuration.get("x_width"),
                                                         y_width = configuration.get("y_width"))
             
+        background_image = configuration.get("background_image", "").strip()
+        if background_image:
+            try:
+                self.camera.loadBackgroundImage(background_image)
+            except (OSError, TypeError, ValueError) as error:
+                hdebug.logText(f"Could not load IR focus-lock background {background_image}. {error}",
+                               to_console=True)
+
         self.camera_functionality = UC480QPDCameraFunctionality(camera = self.camera,
                                                                 device_mutex = QtCore.QMutex(),
                                                                 parameters = configuration.get("parameters"),
