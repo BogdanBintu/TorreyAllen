@@ -567,8 +567,8 @@
                     <sum_warning_low type="float">20000.0</sum_warning_low>
                 </parameters>
                 <background type="int">70000</background>
-                <!-- TIFF captured with the IR focus-lock camera. Leave empty for no image subtraction. -->
-                <background_image type="string">C:\TorreyAllen\Paramaters\IR_background.tif</background_image>
+                <!-- TIFF captured with the IR focus-lock camera. Leave empty for no image subtraction. C:\TorreyAllen\Paramaters\IR_background.tif -->
+                <background_image type="string">C:\TorreyAllen\bats\IR_background.tif</background_image>
                 <camera_id type="int">1</camera_id>
                 <ini_file type="string">uc480_settings.ini</ini_file>
                 <offset_file type="string">C:\TorreyAllen\Paramaters\IRcam_offsets.txt</offset_file>
