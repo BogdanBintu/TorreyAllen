@@ -1,6 +1,7 @@
 """Motorized focus lock and encoder handoff without a microscope."""
 
 from pathlib import Path
+import time
 import unittest
 from unittest import mock
 
@@ -18,10 +19,11 @@ from storm_control.test.test_tiger_encoder_scan import FakeTiger
 class FocusTiger(FakeTiger, tiger.Tiger):
     def __init__(self):
         super().__init__()
-        self.z_units = -46000.0
+        self.z_units = -460.0
         self.unit_to_um = 0.1
         self.um_to_unit = 10.0
         self.z_busy = False
+        self.z_move_error_units = 0.0
 
     def commWithResp(self, command):
         reply = super().commWithResp(command)
@@ -32,7 +34,7 @@ class FocusTiger(FakeTiger, tiger.Tiger):
         if command.startswith("M Z="):
             if self.scan_state != "I" or self.z_busy:
                 raise AssertionError("Z correction interrupted a move")
-            self.z_units = float(command.split("=")[1])
+            self.z_units = float(command.split("=")[1]) + self.z_move_error_units
         if command == "2SCAN":
             self.z_units += 150.0
         return reply
@@ -70,6 +72,7 @@ class MotorizedFocusLockTests(unittest.TestCase):
         self.control.setFunctionality("z_stage", self.stage)
         self.view.modeChanged.connect(self.control.handleModeChanged)
         self.view.lockStarted.connect(self.control.handleLockStarted)
+        self.view.lockTarget.connect(self.control.handleLockTarget)
         self.view.setEnabled(True)
         self.control.working = True
         self.fake.commands.clear()
@@ -96,11 +99,21 @@ class MotorizedFocusLockTests(unittest.TestCase):
     def runCorrection(self):
         self.runInPlace(self.stage, **self.corrections.pop(0))
 
-    def sendReading(self, offset, good=True):
-        self.mode.handleQPDUpdate({"is_good": good, "offset": offset, "sum": 50000.0})
+    def sendReading(self, offset, good=True, sample_started_at=None):
+        if sample_started_at is None:
+            sample_started_at = time.monotonic()
+        self.mode.handleQPDUpdate({"is_good": good, "offset": offset, "sum": 50000.0,
+                                   "sample_started_at": sample_started_at})
+
+    def selectCalibratedZ(self, points):
+        settings = self.view.getParameters().copy()
+        settings.setv("calibrated_z.calibration_points", points)
+        self.view.newParameters(settings)
+        self.view.ui.modeComboBox.setCurrentText("Calibrated Z")
+        self.mode = self.control.lock_mode
 
     def enableEncoderScan(self):
-        preset = parameters.parameters(self.parameters_dir / "4cam_slaves_main.xml", recurse=True)
+        preset = parameters.parameters(self.parameters_dir / "Bogdan" / "4cam_slaves_main.xml", recurse=True)
         self.controller.processEncoderMessage(halMessage.HalMessage(
             m_type="new parameters", data={"parameters": preset}))
         self.fake.commands.clear()
@@ -138,12 +151,12 @@ class MotorizedFocusLockTests(unittest.TestCase):
         self.stage.setFocusLockActive(True)
         self.stage.correctFocus(0.04)
         self.assertEqual(len(self.corrections), 0)
-        self.stage.correctFocus(2.0)
+        self.stage.correctFocus(3.0)
         self.stage.correctFocus(-1.0)
         self.assertEqual(len(self.corrections), 1)
         self.runCorrection()
-        self.assertIn("M Z=-46002.50", self.fake.commands)
-        self.assertAlmostEqual(self.stage.getCurrentPosition(), 4600.25)
+        self.assertIn("M Z=-480.00", self.fake.commands)
+        self.assertAlmostEqual(self.stage.getCurrentPosition(), 48.0)
         self.fake.z_busy = True
         self.fake.commands.clear()
         self.stage.correctFocus(-0.2)
@@ -166,14 +179,14 @@ class MotorizedFocusLockTests(unittest.TestCase):
         self.assertFalse(any(command.startswith("M Z=") for command in self.fake.commands))
         self.assertTrue(self.stage.focusIsSuspended())
         self.stopFilm()
-        self.assertLess(self.fake.commands.index("2SCAN X=80"), self.fake.commands.index("M Z=-46000.00"))
+        self.assertLess(self.fake.commands.index("2SCAN X=80"), self.fake.commands.index("M Z=-460.00"))
         self.assertIn("S Z=0.012000", self.fake.commands)
-        self.assertEqual(self.stage.getCurrentPosition(), 4600.0)
+        self.assertEqual(self.stage.getCurrentPosition(), 46.0)
         self.assertEqual(self.mode.getLockTarget(), 0.2)
         self.assertIsNotNone(self.controller.encoder_scan.prepared_settings)
         self.sendReading(0.5)
         self.runCorrection()
-        self.assertLess(self.stage.getCurrentPosition(), 4600.0)
+        self.assertLess(self.stage.getCurrentPosition(), 46.0)
         self.assertIsNone(self.controller.encoder_scan.prepared_settings)
 
     def test_failed_scan_preparation_does_not_command_a_return(self):
@@ -202,13 +215,51 @@ class MotorizedFocusLockTests(unittest.TestCase):
         self.stopFilm()
         self.assertFalse(self.stage.focusIsSuspended())
 
+    def test_encoder_return_warns_only_above_configured_tolerance(self):
+        self.assertEqual(self.stage.encoder_return_tolerance_um, 0.5)
+        self.enableEncoderScan()
+        self.view.ui.lockButton.click()
+
+        cases = [(0.5, -1.0, False), (0.1, -1.0, False), (0.5, -6.0, True), (0.25, -3.0, True)]
+        for tolerance, error_units, expect_warning in cases:
+            with self.subTest(tolerance=tolerance, error_units=error_units):
+                self.stage.encoder_return_tolerance_um = tolerance
+                self.fake.z_units = -75.0
+                self.startFilm()
+                self.cameraMessage(start=True)
+                self.cameraMessage(start=False)
+                self.fake.z_move_error_units = error_units
+                with mock.patch.object(tigerModule.logger, "warning") as warning:
+                    self.stopFilm()
+
+                self.assertEqual(warning.called, expect_warning)
+                self.assertAlmostEqual(self.stage.getCurrentPosition(), 7.5 - 0.1 * error_units)
+                self.assertIsNone(self.controller.encoder_focus_z)
+                self.assertFalse(self.controller.encoder_scan_for_film)
+                self.assertFalse(self.stage.focusIsSuspended())
+                self.assertEqual(self.controller.encoder_scan.prepared_settings is None, expect_warning)
+
+    def test_encoder_return_outside_z_limits_keeps_focus_suspended(self):
+        self.enableEncoderScan()
+        self.view.ui.lockButton.click()
+        self.fake.z_units = -2498.0
+        self.startFilm()
+        self.cameraMessage(start=True)
+        self.cameraMessage(start=False)
+        self.fake.z_move_error_units = -4.0
+
+        with self.assertRaisesRegex(tiger.TigerMoveError, "outside HAL Z limits"):
+            self.stopFilm()
+        self.assertTrue(self.stage.focusIsSuspended())
+        self.assertIsNotNone(self.controller.encoder_focus_z)
+
     def test_scripted_z_move_discards_an_earlier_focus_sample(self):
         self.stage.setFocusLockActive(True)
         self.stage.correctFocus(0.15)
         self.stage.beginFeedbackMove()
-        self.stage.handleFeedbackMoveFinished(-4602.0)
+        self.stage.handleFeedbackMoveFinished(-48.0)
         self.runCorrection()
-        self.assertEqual(self.stage.getCurrentPosition(), 4602.0)
+        self.assertEqual(self.stage.getCurrentPosition(), 48.0)
         self.assertEqual(self.fake.commands, [])
 
     def test_motorized_mode_does_not_turn_find_sum_into_a_z_sweep(self):
@@ -225,3 +276,84 @@ class MotorizedFocusLockTests(unittest.TestCase):
             self.assertIn("MC X- Y- Z+", self.fake.commands)
             self.stopFilm()
             self.assertIn("MC X+ Y+ Z+", self.fake.commands)
+
+    def test_calibrated_z_requires_valid_calibration(self):
+        self.assertEqual(self.mode.getName(), "Always On")
+        for points in ("", "[[0, 100], [1, 100]]", "[[0, 100], [0, 400]]", "[[0, 100]]"):
+            with self.subTest(points=points):
+                self.selectCalibratedZ(points)
+                self.assertFalse(self.view.ui.lockButton.isEnabled())
+                self.assertTrue(self.view.ui.lockButton.toolTip())
+        self.selectCalibratedZ("[[0, 100], [1, 400]]")
+        self.assertTrue(self.view.ui.lockButton.isEnabled())
+        self.view.ui.lockButton.click()
+        self.assertTrue(self.stage.focus_lock_active)
+        self.selectCalibratedZ("")
+        self.assertFalse(self.stage.focus_lock_active)
+        self.assertFalse(self.view.amLocked())
+
+    def test_calibrated_z_returns_to_target_in_one_move_and_rejects_old_readings(self):
+        self.selectCalibratedZ("[[48, -200], [44, 900], [46, 200]]")
+        self.view.ui.lockButton.click()
+        for _ in range(4):
+            self.sendReading(0.2)
+        self.assertTrue(self.mode.isGoodLock())
+
+        old_sample = time.monotonic()
+        self.stage.beginFeedbackMove()
+        self.fake.z_units = -475.0
+        self.stage.handleFeedbackMoveFinished(-47.5)
+        self.assertFalse(self.mode.isGoodLock())
+        self.sendReading(-0.1, sample_started_at=old_sample)
+        self.assertFalse(self.corrections)
+
+        self.sendReading(-0.1)
+        self.assertAlmostEqual(self.corrections[0]["args"][0], -1.5)
+        during_correction = time.monotonic()
+        self.sendReading(-0.1)
+        self.assertEqual(len(self.corrections), 1)
+        self.runCorrection()
+        self.sendReading(-0.1, sample_started_at=during_correction)
+        self.assertFalse(self.corrections)
+
+        for _ in range(3):
+            self.assertFalse(self.mode.isGoodLock())
+            self.sendReading(0.2)
+        self.assertTrue(self.mode.isGoodLock())
+        self.assertEqual(self.stage.getCurrentPosition(), 46.0)
+        self.assertEqual([cmd for cmd in self.fake.commands if cmd.startswith("M Z=")], ["M Z=-460.00"])
+
+    def test_calibrated_z_applies_its_own_step_limit_and_stays_in_range(self):
+        self.selectCalibratedZ("[[46, 100], [51, 600]]")
+        self.stage.calibrated_focus_maximum_step = 3.0
+        self.view.ui.lockButton.click()
+        self.sendReading(0.1)
+        self.view.ui.lockTargetSpinBox.setValue(500)
+        self.sendReading(0.9)
+        self.sendReading(0.1, good=False)
+        self.assertFalse(self.corrections)
+        self.sendReading(0.1)
+        self.assertEqual(self.corrections[0]["args"][0], 3.0)
+        self.runCorrection()
+        self.assertEqual(self.stage.getCurrentPosition(), 49.0)
+        self.assertEqual(self.stage.focus_maximum_step, 2.0)
+
+    def test_calibrated_z_resumes_after_encoder_return(self):
+        self.selectCalibratedZ("[[44, -200], [48, 600]]")
+        self.view.ui.lockButton.click()
+        self.sendReading(0.2)
+        self.enableEncoderScan()
+        self.startFilm()
+        self.cameraMessage(start=True)
+        during_scan = time.monotonic()
+        self.sendReading(0.3)
+        self.assertFalse(self.corrections)
+        self.cameraMessage(start=False)
+        self.stopFilm()
+
+        self.assertEqual(self.stage.getCurrentPosition(), 46.0)
+        self.assertEqual(self.mode.getLockTarget(), 0.2)
+        self.sendReading(0.3, sample_started_at=during_scan)
+        self.assertFalse(self.corrections)
+        self.sendReading(0.3)
+        self.assertAlmostEqual(self.corrections[0]["args"][0], -0.5)

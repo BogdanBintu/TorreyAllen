@@ -413,6 +413,7 @@
 	    <focus_lock>
 	      <minimum_step_um type="float">0.1</minimum_step_um>
 	      <maximum_step_um type="float">2.00</maximum_step_um>
+	      <calibrated_maximum_step_um type="float">2.00</calibrated_maximum_step_um>
 		  <move_settle_ms type="float">30.0</move_settle_ms>
 		  <check_move_tolerance type="boolean">False</check_move_tolerance>
 	    </focus_lock>
@@ -593,10 +594,15 @@
             <configuration>
                 <ir_laser type="string">none_irlaser</ir_laser>
                 <ir_power type="int">10</ir_power>
-                <lock_modes type="string">MotorizedZLockMode,NoLockMode</lock_modes>
+                <lock_modes type="string">MotorizedZLockMode,CalibratedZLockMode,NoLockMode</lock_modes>
                 <qpd type="string">uc480_camera</qpd>
 				<z_stage type="string">tiger_controller.z_stage</z_stage>
                 <parameters>
+                    <calibrated_z>
+                        <!-- JSON array of measured [HAL Z in microns, displayed IR offset in nm] pairs. -->
+                        <calibration_points type="string"></calibration_points>
+                        <tolerance_um type="float">0.1</tolerance_um>
+                    </calibrated_z>
                     <find_sum>
                         <step_size type="float">2.0</step_size>
                     </find_sum>

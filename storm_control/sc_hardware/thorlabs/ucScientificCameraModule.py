@@ -5,6 +5,8 @@ ucScientific Camera QPD functionality.
 Bogdan 01/21
 """
 
+import time
+
 from PyQt5 import QtCore
 
 import storm_control.hal4000.halLib.halMessage as halMessage
@@ -102,10 +104,12 @@ class UC480ScanThread(QtCore.QThread):
         self.running = True
         while(self.running):
             with QtCore.QMutexLocker(self.device_mutex):
+                sample_started_at = time.monotonic()
                 [power, offset, is_good] = self.camera.qpdScan(reps = self.reps)
                 [image, x_off1, y_off1, x_off2, y_off2, sigma] = self.camera.getImage()
                 background_frame = self.camera.getBackgroundFrame()
             self.qpd_update_signal.emit({"is_good" : is_good, # This is the flag for good fit values.
+                                         "sample_started_at" : sample_started_at,
                                          "image" : image,
                                          "background_frame" : background_frame,
                                          "offset" : offset * self.units_to_microns,

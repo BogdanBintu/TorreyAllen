@@ -5,6 +5,7 @@ all the behaviors of the focus lock.
 
 Hazen 05/15
 """
+import json
 import math
 import numpy
 import scipy.optimize
@@ -209,6 +210,10 @@ class LockedMixin(object):
         
     def getLockTarget(self):
         return self.lm_target
+
+    def getCorrection(self, offset):
+        error = offset - self.lm_target
+        return self.controlFn(error), abs(error) < self.lm_offset_threshold
         
     def hasGoodSignal(self, qpd_state):
         return (qpd_state["is_good"] and qpd_state["sum"] > self.lm_min_sum and
@@ -223,16 +228,9 @@ class LockedMixin(object):
 
         if (self.behavior == self.lm_mode_name):
             if self.hasGoodSignal(qpd_state):
-                diff = (qpd_state["offset"] - self.lm_target)
-                if (abs(diff) < self.lm_offset_threshold):
-                    self.lm_buffer[self.lm_counter] = 1
-                else:
-                    self.lm_buffer[self.lm_counter] = 0
-
-                # Simple proportional control.
-                #dz = -1.0 * self.lm_gain * diff
-                dz = self.controlFn(diff)
-                self.applyCorrection(dz)
+                correction, in_tolerance = self.getCorrection(qpd_state["offset"])
+                self.lm_buffer[self.lm_counter] = in_tolerance
+                self.applyCorrection(correction)
             else:
                 self.lm_buffer[self.lm_counter] = 0
 
@@ -529,6 +527,9 @@ class LockMode(QtCore.QObject):
         """
         return self.name
 
+    def getLockButtonToolTip(self):
+        return ""
+
     def getQPDState(self):
         return LockMode.qpd_state
 
@@ -765,6 +766,109 @@ class MotorizedZLockMode(LockMode, LockedMixin):
 
     def applyCorrection(self, delta_z):
         LockMode.z_stage_functionality.correctFocus(delta_z)
+
+
+class CalibratedZLockMode(MotorizedZLockMode):
+    """Use the inverse IR calibration to move directly to the target offset."""
+
+    def __init__(self, **kwds):
+        super().__init__(**kwds)
+        self.name = "Calibrated Z"
+        self.calibration = None
+        self.calibration_error = ""
+        self.last_focus_generation = None
+
+        settings = self.parameters.addSubSection("calibrated_z")
+        settings.add(params.ParameterString(
+            name="calibration_points", value="",
+            description="Measured [Z in microns, displayed IR offset in nm] pairs as a JSON array."))
+        settings.add(params.ParameterFloat(
+            name="tolerance_um", value=0.1,
+            description="Maximum remaining Z error in microns to consider the lock good."))
+
+    def applyCorrection(self, delta_z):
+        LockMode.z_stage_functionality.correctFocus(delta_z, calibrated=True)
+
+    def getCorrection(self, offset):
+        offsets, positions = self.calibration
+        measured_z = numpy.interp(offset, offsets, positions)
+        target_z = numpy.interp(self.lm_target, offsets, positions)
+        correction = target_z - measured_z
+        tolerance = max(self.tolerance_um, LockMode.z_stage_functionality.focus_minimum_step)
+        if abs(correction) <= tolerance:
+            return 0.0, True
+        return correction, False
+
+    def getLockButtonToolTip(self):
+        return self.calibration_error
+
+    def handleQPDUpdate(self, qpd_state):
+        if self.amLocked():
+            generation = LockMode.z_stage_functionality.focus_sample_generation
+            if generation != self.last_focus_generation:
+                self.last_focus_generation = generation
+                self.lm_buffer.fill(0)
+                if self.good_lock:
+                    self.setLockStatus(False)
+        super().handleQPDUpdate(qpd_state)
+
+    def hasGoodSignal(self, qpd_state):
+        if self.calibration is None or not super().hasGoodSignal(qpd_state):
+            return False
+        offsets, _ = self.calibration
+        return (LockMode.z_stage_functionality.focusSampleIsFresh(
+                    qpd_state.get("sample_started_at", -math.inf)) and
+                offsets[0] <= qpd_state["offset"] <= offsets[-1] and
+                (self.capture_target or offsets[0] <= self.lm_target <= offsets[-1]))
+
+    def isGoodLock(self):
+        stage = LockMode.z_stage_functionality
+        return (super().isGoodLock() and not stage.focusIsSuspended() and
+                self.last_focus_generation == stage.focus_sample_generation)
+
+    def newParameters(self, parameters):
+        super().newParameters(parameters)
+        if self.amLocked():
+            LockMode.z_stage_functionality.invalidateFocusSample()
+            self.setLockStatus(False)
+
+        settings = parameters.get("calibrated_z")
+        self.calibration = None
+        points_text = settings.get("calibration_points").strip()
+        if not points_text:
+            self.calibration_error = "Enter measured pairs in calibrated_z.calibration_points to enable Lock."
+            return
+
+        try:
+            pairs = numpy.asarray(json.loads(points_text), dtype=float)
+            if pairs.ndim != 2 or pairs.shape[0] < 2 or pairs.shape[1] != 2 or not numpy.isfinite(pairs).all():
+                raise ValueError("Enter at least two finite [Z in microns, IR offset in nm] pairs.")
+            positions, offsets_nm = pairs[pairs[:, 0].argsort()].T
+            if numpy.any(positions[1:] <= positions[:-1]):
+                raise ValueError("Use a distinct Z position for each calibration point.")
+            offsets = 0.001 * offsets_nm
+            if offsets[-1] < offsets[0]:
+                offsets, positions = offsets[::-1], positions[::-1]
+            if numpy.any(offsets[1:] <= offsets[:-1]):
+                raise ValueError("IR offsets must increase or decrease consistently across the Z calibration.")
+            tolerance = settings.get("tolerance_um")
+            if not math.isfinite(tolerance) or tolerance <= 0.0:
+                raise ValueError("Set calibrated_z.tolerance_um to a positive value.")
+        except (TypeError, ValueError, OverflowError) as error:
+            self.calibration_error = str(error)
+        else:
+            self.calibration = (offsets, positions)
+            self.calibration_error = ""
+            self.tolerance_um = tolerance
+
+    def setLockTarget(self, target):
+        if self.amLocked() and target != self.lm_target:
+            LockMode.z_stage_functionality.invalidateFocusSample()
+            self.setLockStatus(False)
+        super().setLockTarget(target)
+
+    def shouldEnableLockButton(self):
+        return self.calibration is not None
 
 
 class OptimalLockMode(AlwaysOnLockMode):

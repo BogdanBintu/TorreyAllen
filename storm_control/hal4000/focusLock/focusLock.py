@@ -128,7 +128,7 @@ class FocusLockView(halDialog.HalDialog):
         # as it looks like copies of the mode get stored, messing up
         # newParameters().
         self.current_mode = self.modes[index]
-        self.ui.lockButton.setEnabled(self.current_mode.shouldEnableLockButton())
+        self.updateLockButton()
 
         # Connect signals.
         self.current_mode.lockTarget.connect(self.setLockTargetSpinBox)
@@ -172,6 +172,15 @@ class FocusLockView(halDialog.HalDialog):
         self.lock_display.newParameters(parameters)
         for mode in self.modes:
             mode.newParameters(self.parameters)
+        if self.current_mode is not None:
+            self.updateLockButton()
+
+    def updateLockButton(self):
+        enabled = self.current_mode.shouldEnableLockButton()
+        if not enabled and self.amLocked():
+            self.ui.lockButton.click()
+        self.ui.lockButton.setEnabled(enabled)
+        self.ui.lockButton.setToolTip(self.current_mode.getLockButtonToolTip())
 
     def setFunctionality(self, name, functionality):
         #

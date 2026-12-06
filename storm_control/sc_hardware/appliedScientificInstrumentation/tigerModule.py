@@ -178,6 +178,7 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
         self.focus_move_pending = False
         self.focus_move_failed = False
         self.focus_sample_generation = 0
+        self.focus_sample_after = 0.0
         self.focus_lock_enabled = self.hasParameter("focus_lock")
         if self.focus_lock_enabled:
             settings = self.getParameter("focus_lock")
@@ -185,9 +186,15 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
             self.focus_maximum_step = settings.get("maximum_step_um")
             if not (0.0 < self.focus_minimum_step <= self.focus_maximum_step < math.inf):
                 raise ValueError("Invalid motorized focus lock step limits")
+            self.calibrated_focus_maximum_step = settings.get("calibrated_maximum_step_um", self.focus_maximum_step)
+            if not self.focus_minimum_step <= self.calibrated_focus_maximum_step < math.inf:
+                raise ValueError("Invalid Calibrated Z maximum step")
             self.focus_move_tolerance = settings.get("move_tolerance_um", 0.5)
             if not 0.0 < self.focus_move_tolerance < math.inf:
                 raise ValueError("Motorized focus lock move_tolerance_um must be finite and positive")
+            self.encoder_return_tolerance_um = settings.get("encoder_return_tolerance_um", 0.5)
+            if not 0.0 < self.encoder_return_tolerance_um < math.inf:
+                raise ValueError("encoder_return_tolerance_um must be finite and positive")
             self.focus_settle_time = settings.get("move_settle_ms", 80.0) / 1000.0
             if not 0.0 <= self.focus_settle_time < math.inf:
                 raise ValueError("Motorized focus lock move_settle_ms must be finite and nonnegative")
@@ -248,25 +255,32 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
 
     def invalidateFocusSample(self):
         self.focus_sample_generation += 1
+        self.focus_sample_after = time.monotonic()
+
+    def focusSampleIsFresh(self, sample_started_at):
+        return (not self.focus_move_pending and
+                sample_started_at >= max(self.focus_sample_after, self.manual_move_until))
 
     def focusIsSuspended(self):
         return (not self.focus_lock_enabled or self.focus_move_failed or
                 self.encoder_scan_active or self.feedback_move_active or
                 self.xy_is_moving() or time.monotonic() < self.manual_move_until)
 
-    def correctFocus(self, z_delta):
+    def correctFocus(self, z_delta, *, calibrated=False):
         if (not self.running or not self.focus_lock_active or self.focus_move_pending or
                 self.focusIsSuspended() or not math.isfinite(z_delta) or
                 abs(z_delta) < self.focus_minimum_step):
             return
         self.focus_move_pending = True
-        step = math.copysign(min(abs(z_delta), self.focus_maximum_step), z_delta)
+        maximum_step = self.calibrated_focus_maximum_step if calibrated else self.focus_maximum_step
+        step = math.copysign(min(abs(z_delta), maximum_step), z_delta)
         self.mustRun(task=self.applyFocusCorrection, args=[step, self.focus_sample_generation],
                      ret_signal=self.zStagePosition)
 
     def applyFocusCorrection(self, step, generation):
         """Run under the shared Tiger mutex. Use a measured, settled Z position."""
         target = None
+        move_requested = False
         try:
             if (not self.running or generation != self.focus_sample_generation or
                     self.focusIsSuspended() or self.z_stage.axisIsBusy("Z")):
@@ -275,8 +289,9 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
             start_z = self.z_position
             self.feedbackTarget(start_z)
             target = min(self.maximum, max(self.minimum, start_z + step))
-            if target != start_z:
+            if target != start_z and generation == self.focus_sample_generation and not self.focusIsSuspended():
                 self.invalidateEncoderRange()
+                move_requested = True
                 actual_z = self.z_stage.moveZAndWait(-target, settle_time=self.focus_settle_time,
                                                      tolerance=self.focus_move_tolerance,
                                                      check_tolerance=self.focus_check_move_tolerance)
@@ -293,6 +308,8 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
                 logger.exception("Motorized Z focus correction failed (HAL Z start %.3f um, target %.3f um)",
                                  start_z, target)
         finally:
+            if move_requested:
+                self.invalidateFocusSample()
             self.focus_move_pending = False
         return self.z_position
 
@@ -327,6 +344,7 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
         if raw_z is not None:
             self.setHardwarePosition(raw_z)
             self.zStagePosition.emit(self.z_position)
+        self.invalidateFocusSample()
         self.feedback_move_active = False
         for timer, was_active in self.feedback_polling_timers:
             if was_active:
@@ -519,8 +537,7 @@ class TigerController(stageModule.StageModule):
         return self.stage_functionality is not None and self.stage_functionality.am_moving
 
     def handleXYMoving(self, moving):
-        if moving:
-            self.z_stage_fn.invalidateFocusSample()
+        self.z_stage_fn.invalidateFocusSample()
 
     def updateEncoderParameters(self, message, settings):
         if self.encoder_scan is not None:
@@ -547,6 +564,7 @@ class TigerController(stageModule.StageModule):
 
     def resumeEncoderPolling(self):
         if self.z_stage_fn is not None:
+            self.z_stage_fn.invalidateFocusSample()
             self.z_stage_fn.encoder_scan_active = False
         for timer, was_active in self.encoder_polling_timers:
             if was_active:
@@ -574,14 +592,29 @@ class TigerController(stageModule.StageModule):
                 self.encoder_focus_z = focus_z
 
     def restoreEncoderFocusZ(self):
-        if self.encoder_focus_z is not None:
-            # At stop film all cameras have finished, including the slaves.
-            focus_z = self.encoder_focus_z
-            raw_z = self.moveAtPositioningSpeed(
-                lambda: self.controller.moveZAndWait(focus_z, timeout=10.0))
-            self.z_stage_fn.setHardwarePosition(raw_z)
-            self.z_stage_fn.zStagePosition.emit(self.z_stage_fn.getCurrentPosition())
-            self.encoder_focus_z = None
+        focus_z = self.encoder_focus_z
+        if focus_z is None:
+            return
+
+        # Require a stopped axis and a valid readback. The return error
+        # becomes a warning once the actual position is known to be in bounds.
+        stage = self.z_stage_fn
+        raw_z = self.moveAtPositioningSpeed(
+            lambda: self.controller.moveZAndWait(focus_z, timeout=10.0, check_tolerance=False))
+        stage.setHardwarePosition(raw_z)
+        actual_z = stage.getCurrentPosition()
+        stage.zStagePosition.emit(actual_z)
+        stage.feedbackTarget(actual_z)
+
+        tolerance = stage.encoder_return_tolerance_um
+        error_um = abs(raw_z - focus_z)
+        # Ignore roundoff at the tolerance boundary, well below encoder resolution.
+        if error_um > tolerance + 1.0e-9:
+            stage.invalidateEncoderRange()
+            logger.warning(
+                "Encoder Z return missed by %.3f um (HAL Z target %.3f, readback %.3f, tolerance %.3f um).",
+                error_um, -focus_z, actual_z, tolerance)
+        self.encoder_focus_z = None
 
     def stopEncoderFilm(self):
         try:

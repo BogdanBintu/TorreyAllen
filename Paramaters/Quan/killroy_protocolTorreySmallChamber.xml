@@ -129,6 +129,11 @@
      <pump_cmd name = "Flow 2mL fast">
        <pump_config position = "2400" speed = "150"></pump_config>
      </pump_cmd>
+	 
+	      <pump_cmd name = "Flow 2mL slow">
+       <pump_config position = "2400" speed = "40"></pump_config>
+     </pump_cmd>
+	 
      <pump_cmd name = "Flow 3mL fast">
        <pump_config position = "3600" speed = "150"></pump_config>
      </pump_cmd>
@@ -246,6 +251,261 @@
          </protocol>
 
 
+
+        <protocol name = "Hybridize 2">
+            <valve duration = "5">Set Hyb 2</valve>                       
+            <pump duration = "300">Flow 2mL</pump>
+			<pump duration = "1800">Flow 2mL</pump>
+
+            <valve duration = "5">Set Wash</valve>
+            <pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+
+             <valve duration = "5">Set Readout</valve>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "1800">Flow 2mL</pump>
+
+            <valve duration = "5">Set Wash</valve>
+            <pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+
+            <valve duration = "5">Set SSC</valve>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+
+			<valve duration = "5">Set Image</valve>
+            <pump duration = "200">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+         </protocol>
+
+
+        <protocol name = "Hybridize 3">
+            <valve duration = "5">Set Hyb 3</valve>                       
+            <pump duration = "300">Flow 2mL</pump>
+			<pump duration = "1800">Flow 2mL</pump>
+
+            <valve duration = "5">Set Wash</valve>
+            <pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+
+             <valve duration = "5">Set Readout</valve>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "1800">Flow 2mL</pump>
+
+            <valve duration = "5">Set Wash</valve>
+            <pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+
+            <valve duration = "5">Set SSC</valve>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+
+			<valve duration = "5">Set Image</valve>
+            <pump duration = "200">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+         </protocol>
+
+
+        <protocol name = "Hybridize 4">
+            <valve duration = "5">Set Hyb 4</valve>                       
+            <pump duration = "300">Flow 2mL</pump>
+			<pump duration = "1800">Flow 2mL</pump>
+
+            <valve duration = "5">Set Wash</valve>
+            <pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+
+             <valve duration = "5">Set Readout</valve>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "1800">Flow 2mL</pump>
+
+            <valve duration = "5">Set Wash</valve>
+            <pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+
+            <valve duration = "5">Set SSC</valve>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+
+			<valve duration = "5">Set Image</valve>
+            <pump duration = "200">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+         </protocol>
+
+
+        <protocol name = "Hybridize 5">
+            <valve duration = "5">Set Hyb 5</valve>                       
+            <pump duration = "300">Flow 2mL</pump>
+			<pump duration = "1800">Flow 2mL</pump>
+
+            <valve duration = "5">Set Wash</valve>
+            <pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+
+             <valve duration = "5">Set Readout</valve>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "1800">Flow 2mL</pump>
+
+            <valve duration = "5">Set Wash</valve>
+            <pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+
+            <valve duration = "5">Set SSC</valve>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+
+			<valve duration = "5">Set Image</valve>
+            <pump duration = "200">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+         </protocol>
+
+
+        <protocol name = "Hybridize 6">
+            <valve duration = "5">Set Hyb 6</valve>                       
+            <pump duration = "300">Flow 2mL</pump>
+			<pump duration = "1800">Flow 2mL</pump>
+
+            <valve duration = "5">Set Wash</valve>
+            <pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+
+             <valve duration = "5">Set Readout</valve>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "1800">Flow 2mL</pump>
+
+            <valve duration = "5">Set Wash</valve>
+            <pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+
+            <valve duration = "5">Set SSC</valve>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+
+			<valve duration = "5">Set Image</valve>
+            <pump duration = "200">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+         </protocol>
+
+
+        <protocol name = "Hybridize 7">
+            <valve duration = "5">Set Hyb 7</valve>                       
+            <pump duration = "300">Flow 2mL</pump>
+			<pump duration = "1800">Flow 2mL</pump>
+
+            <valve duration = "5">Set Wash</valve>
+            <pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+
+             <valve duration = "5">Set Readout</valve>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "1800">Flow 2mL</pump>
+
+            <valve duration = "5">Set Wash</valve>
+            <pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+
+            <valve duration = "5">Set SSC</valve>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+
+			<valve duration = "5">Set Image</valve>
+            <pump duration = "200">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+         </protocol>
+
+
+        <protocol name = "Hybridize 8">
+            <valve duration = "5">Set Hyb 8</valve>                       
+            <pump duration = "300">Flow 2mL</pump>
+			<pump duration = "1800">Flow 2mL</pump>
+
+            <valve duration = "5">Set Wash</valve>
+            <pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+
+             <valve duration = "5">Set Readout</valve>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "1800">Flow 2mL</pump>
+
+            <valve duration = "5">Set Wash</valve>
+            <pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+
+            <valve duration = "5">Set SSC</valve>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+
+			<valve duration = "5">Set Image</valve>
+            <pump duration = "200">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+         </protocol>
+
+
+        <protocol name = "Hybridize 9">
+            <valve duration = "5">Set Hyb 9</valve>                       
+            <pump duration = "300">Flow 2mL</pump>
+			<pump duration = "1800">Flow 2mL</pump>
+
+            <valve duration = "5">Set Wash</valve>
+            <pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+
+             <valve duration = "5">Set Readout</valve>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "1800">Flow 2mL</pump>
+
+            <valve duration = "5">Set Wash</valve>
+            <pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+
+            <valve duration = "5">Set SSC</valve>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+
+			<valve duration = "5">Set Image</valve>
+            <pump duration = "200">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+         </protocol>
+
+
+			 <protocol name = "StripFormamide">
+           <valve duration = "5">Set forma</valve>
+			<pump duration = "300">Flow 2mL slow</pump>
+            <pump duration = "300">Flow 2mL slow</pump>
+			<pump duration = "300">Flow 2mL slow</pump>
+			<pump duration = "500">Flow 2mL slow</pump>
+			<valve duration = "5">Set SSC</valve>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+	 </protocol>
+
+
         <protocol name = "Hybridize 1NoImage">
             <valve duration = "5">Set Hyb 1</valve>                       
             <pump duration = "300">Flow 2mL</pump>
@@ -271,6 +531,16 @@
 			<pump duration = "300">Flow 2mL</pump>
 			<pump duration = "300">Flow 2mL</pump>
 			<pump duration = "300">Flow 2mL</pump>
+
+         </protocol>
+
+
+        <protocol name = "Flow Image Primed">
+            
+            <valve duration = "5">Set Image</valve>
+			<pump duration = "300">Flow 2mL</pump>
+			<pump duration = "300">Flow 2mL</pump>
+
 
          </protocol>
 
