@@ -38,6 +38,9 @@ UNDO_SQRT = True
 COLORMAPS = []
 # napari's default "translucent"; use "additive" to overlay all channels.
 BLENDING = "translucent"
+# When a same-named set from another folder is already open, its layers get
+# this suffix, e.g. "XXX_c1 [1]", "XXX_c1 [2]", ...
+DUPLICATE_SUFFIX = " [{index}]"
 # -----------------------------------------------------------------------------
 
 _CHANNEL_RE = re.compile(r"^(?P<prefix>.+)_c(?P<ch>\d+)\.zarr$", re.IGNORECASE)
@@ -91,17 +94,42 @@ def get_reader(path):
     return None  # let napari's other readers handle it
 
 
-def _layers_already_open() -> set[str]:
+def _norm(path) -> str:
+    return os.path.normcase(os.path.realpath(os.fspath(path)))
+
+
+def _layers_already_open() -> tuple[set[str], set[str]]:
+    """(layer names, normalized source paths) of layers in the viewer."""
     try:
         import napari
 
         viewer = napari.current_viewer()
-        return {layer.name for layer in viewer.layers} if viewer else set()
+        if viewer is None:
+            return set(), set()
+        names = {layer.name for layer in viewer.layers}
+        sources = set()
+        for layer in viewer.layers:
+            src = layer.metadata.get("source") if layer.metadata else None
+            if src:
+                sources.add(_norm(src))
+        return names, sources
     except Exception:
-        return set()
+        return set(), set()
 
 
-def _read_set(folder: Path, prefix: str, skip: set[str]):
+def _unique_suffix(base_names: list[str], taken: set[str]) -> str:
+    """'' if no base name is taken, else the first free DUPLICATE_SUFFIX."""
+    if not any(n in taken for n in base_names):
+        return ""
+    index = 1
+    while True:
+        suffix = DUPLICATE_SUFFIX.format(index=index)
+        if not any(n + suffix in taken for n in base_names):
+            return suffix
+        index += 1
+
+
+def _read_set(folder: Path, prefix: str, taken_names: set[str], open_sources: set[str]):
     import dask.array as da
     import zarr
 
@@ -110,11 +138,14 @@ def _read_set(folder: Path, prefix: str, skip: set[str]):
         channels = [channels[i] for i in REORDER_COLORS]
     stage_xy = _stage_position(folder, prefix)
 
+    # Skip channels whose data (same folder on disk) is already open.
+    todo = [(pos, ch, zp) for pos, (ch, zp) in enumerate(channels) if _norm(zp) not in open_sources]
+    # One shared index for the whole set, so its channels stay grouped.
+    suffix = _unique_suffix([f"{prefix}_c{ch}" for _, ch, _ in todo], taken_names)
+
     layers = []
-    for pos, (ch, zpath) in enumerate(channels):
-        name = f"{prefix}_c{ch}"
-        if name in skip:
-            continue
+    for pos, ch, zpath in todo:
+        name = f"{prefix}_c{ch}{suffix}"
         arr = zarr.open_array(str(zpath), mode="r")
         data = da.from_zarr(arr)
         if UNDO_SQRT:
@@ -152,13 +183,15 @@ def read_channel_set(path):
             sets.append((folder, prefix))
 
     # Dropping several channels of one set makes napari call this once per
-    # path; skip layers that an earlier call already added.
-    skip = _layers_already_open()
+    # path; skip channels whose folder an earlier call already opened.
+    taken_names, open_sources = _layers_already_open()
 
     layers = []
     for folder, prefix in sets:
-        new = _read_set(folder, prefix, skip)
-        skip |= {meta["name"] for _, meta, _ in new}
+        new = _read_set(folder, prefix, taken_names, open_sources)
+        for _, meta, _ in new:
+            taken_names.add(meta["name"])
+            open_sources.add(_norm(meta["metadata"]["source"]))
         layers.extend(new)
 
     if not layers:

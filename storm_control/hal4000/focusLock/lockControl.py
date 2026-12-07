@@ -50,52 +50,66 @@ class LockControl(QtCore.QObject):
         This handles the 'Check Focus Lock' TCP message.
         """
 
-        # Return if we have a good lock.
+        state = self.current_state
+        if state is None:
+            return
+
         if self.isGoodLock():
             self.handleDone(True)
+            return
 
-        else:
-            self.current_state["num_checks"] -= 1
+        state["num_checks"] -= 1
+        if state["num_checks"] > 0:
+            self.check_focus_timer.start(100)
+            return
 
-            # Start a scan if we still don't have a good lock and the mode supports it.
-            if (self.current_state["num_checks"] == 0):
-                tcp_message = self.current_state["tcp_message"]
-            
-                # Start (find offset) scan mode.
-                if tcp_message.getData("focus_scan") and self.lock_mode.canScanForFocus():
-                    slb_dict = {"scan_range" : tcp_message.getData("scan_range")}
-                    if tcp_message.getData("z_center") is not None:
-                        slb_dict["z_center"] = tcp_message.getData("z_center")
-                    if tcp_message.getData("scan_step") is not None:
-                        slb_dict["scan_step"] = tcp_message.getData("scan_step")
-                    self.startLockBehavior("scan", slb_dict)
+        if state.get("confirming_recovery"):
+            self.handleDone(False, "The IR spots were found, but the focus lock did not settle.")
+            return
 
-                # Otherwise just return that we were not successful.
-                else:
-                    self.handleDone(False)
+        tcp_message = state["tcp_message"]
+        if tcp_message.getData("focus_scan"):
+            scan_params = {"scan_range": tcp_message.getData("scan_range")}
+            for name in ("z_center", "scan_step"):
+                if tcp_message.getData(name) is not None:
+                    scan_params[name] = tcp_message.getData(name)
+            if self.lock_mode.startFocusScan(scan_params, self.handleFocusScanFinished):
+                return
+        self.handleDone(False)
 
-            # Wait 100ms and try again.
-            #
-            # FIXME: It would be better if this waited a certain number of QPD
-            #        updates instead of a fixed length of time.
-            #
-            else:
-                self.check_focus_timer.start(100)
+    def handleFocusScanFinished(self, error):
+        state = self.current_state
+        if state is None:
+            return
+        if error is not None:
+            self.handleDone(False, error)
+            return
 
-    def handleDone(self, success):
+        # Finding a pair of spots only puts the calibrated lock back in range.
+        # Give it the usual confirmation window to reach the original target.
+        state["confirming_recovery"] = True
+        state["num_checks"] = state["tcp_message"].getData("num_focus_checks") + 1
+        self.handleCheckFocusLock()
+
+    def handleDone(self, success, error=None):
         """
         Called by the lock mode when a behavior finishes.
 
         Note: self.current_state will only not be None if we are handling 
               a HAL TCP message.
         """
-        if self.current_state is not None:
+        state = self.current_state
+        if state is not None:
+            self.current_state = None
+            self.check_focus_timer.stop()
 
             # Add the TCP message response.
-            tcp_message = self.current_state["tcp_message"]
+            tcp_message = state["tcp_message"]
             
             if tcp_message.isType("Check Focus Lock"):
                 tcp_message.addResponse("focus_status", success)
+                if error is not None:
+                    tcp_message.setError(True, error)
 
             elif tcp_message.isType("Find Sum"):
                 tcp_message.addResponse("focus_status", success)
@@ -106,13 +120,17 @@ class LockControl(QtCore.QObject):
                 raise Exception("No response handling for " + tcp_message.getType())
 
             # Relock if we were locked.
-            if self.current_state["locked"] and not self.lock_mode.amLocked():
-                self.startLock(lock_target = self.current_state["lock_target"])
+            if error is None and state["locked"] and not self.lock_mode.amLocked():
+                self.startLock(lock_target = state["lock_target"])
 
             # This lets HAL know we have handled this message.
-            self.current_state["message"].decRefCount()
+            state["message"].decRefCount()
 
-            self.current_state = None
+    def cancelFocusCheck(self):
+        if self.current_state is None or self.lock_mode.cancelFocusScan():
+            return
+        if self.check_focus_timer.isActive():
+            self.handleDone(False, "The focus check was cancelled.")
 
     def handleJump(self, delta_z):
         self.lock_mode.handleJump(delta_z)
@@ -124,7 +142,10 @@ class LockControl(QtCore.QObject):
         if on:
             self.startLock()
         else:
+            if self.current_state is not None:
+                self.current_state["locked"] = False
             self.stopLock()
+            self.cancelFocusCheck()
         
     def handleLockTarget(self, new_target):
         self.lock_mode.setLockTarget(new_target)
@@ -237,19 +258,18 @@ class LockControl(QtCore.QObject):
                 
             else:
                 # Record current state.
-                assert (self.current_state == None)
+                if self.current_state is not None:
+                    tcp_message.setError(True, "A focus check is already in progress.")
+                    return True
                 self.current_state = {"locked" : self.lock_mode.amLocked(),
                                       "lock_target" : self.lock_mode.getLockTarget(),
                                       "num_checks" : tcp_message.getData("num_focus_checks") + 1,
                                       "message" : message,
                                       "tcp_message" : tcp_message}
 
-                # Start checking the focus lock.
-                self.handleCheckFocusLock()
-
-                # Increment the message reference count so that HAL
-                # knows that it has not been fully processed.
+                # The first check can complete synchronously.
                 message.incRefCount()
+                self.handleCheckFocusLock()
 
             return True
 

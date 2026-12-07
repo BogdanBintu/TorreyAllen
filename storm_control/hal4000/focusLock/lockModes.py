@@ -519,6 +519,9 @@ class LockMode(QtCore.QObject):
 
     def canScanForFocus(self):
         return False
+
+    def cancelFocusScan(self):
+        return False
     
     def getName(self):
         """
@@ -572,6 +575,12 @@ class LockMode(QtCore.QObject):
 
     def startFilm(self):
         pass
+
+    def startFocusScan(self, scan_params, finished):
+        if not self.canScanForFocus():
+            return False
+        self.startLockBehavior("scan", scan_params)
+        return True
 
     def startLock(self):
         self.setLockStatus(False)
@@ -768,6 +777,106 @@ class MotorizedZLockMode(LockMode, LockedMixin):
         LockMode.z_stage_functionality.correctFocus(delta_z)
 
 
+class MotorizedFocusSweep(QtCore.QObject):
+    """Step through a bounded Z range, evaluating a fresh IR sample at each stop."""
+
+    def __init__(self, stage, radius, step, center, accepts, finished, **kwds):
+        super().__init__(**kwds)
+        self.stage = stage
+        self.radius = radius
+        self.step = step
+        self.center = center
+        self.accepts = accepts
+        self.finished = finished
+        self.phase = "read_start"
+        self.moving = False
+        self.start_z = None
+        self.scan_z = None
+        self.end_z = None
+        self.failure = None
+
+        self.sample_timer = QtCore.QTimer(self)
+        self.sample_timer.setSingleShot(True)
+        self.sample_timer.timeout.connect(self.handleMissingSample)
+
+    def start(self):
+        if not self.stage.beginFocusSearch():
+            self.finished("The Z stage was unavailable for the focus search.")
+            self.deleteLater()
+            return
+        self.stage.focusSearchPosition.connect(self.handlePosition)
+        self.moveTo(None)
+
+    def moveTo(self, z_pos):
+        self.sample_timer.stop()
+        self.moving = True
+        self.stage.requestFocusSearchPosition(z_pos)
+
+    def handlePosition(self, result):
+        self.moving = False
+        raw_z, error = result
+        if raw_z is not None:
+            self.stage.setHardwarePosition(raw_z)
+            self.stage.invalidateFocusSample()
+            self.stage.zStagePosition.emit(self.stage.getCurrentPosition())
+
+        if self.phase == "cancelled":
+            self.finish("The focus search was cancelled.")
+        elif error is not None:
+            self.finish(error)
+        elif self.phase == "read_start":
+            self.start_z = self.stage.getCurrentPosition()
+            center = self.start_z if self.center is None else self.center
+            self.scan_z = max(self.stage.getMinimum(), center - self.radius)
+            self.end_z = min(self.stage.getMaximum(), center + self.radius)
+            if self.scan_z > self.end_z:
+                self.finish("The focus search window is outside the HAL Z limits.")
+                return
+            self.phase = "scan"
+            self.moveTo(self.scan_z)
+        elif self.phase == "return":
+            self.finish(self.failure)
+        else:
+            self.sample_timer.start(2000)
+
+    def handleReading(self, qpd_state):
+        if (self.phase != "scan" or self.moving or not qpd_state.get("has_new_frame") or
+                not self.stage.focusSampleIsFresh(qpd_state.get("sample_started_at", -math.inf))):
+            return
+        if self.accepts(qpd_state):
+            self.finish(None)
+            return
+
+        next_z = min(self.end_z, self.scan_z + self.step)
+        if next_z <= self.scan_z + 1.0e-9:
+            self.returnToStart("The focus search found no IR spot pair within the scan threshold.")
+        else:
+            self.scan_z = next_z
+            self.moveTo(next_z)
+
+    def handleMissingSample(self):
+        self.returnToStart("The focus search timed out waiting for a fresh IR image.")
+
+    def returnToStart(self, reason):
+        self.failure = reason
+        self.phase = "return"
+        self.moveTo(self.start_z)
+
+    def cancel(self):
+        self.sample_timer.stop()
+        self.phase = "cancelled"
+        self.stage.invalidateFocusSample()
+        if not self.moving:
+            self.finish("The focus search was cancelled.")
+
+    def finish(self, reason):
+        self.sample_timer.stop()
+        self.stage.focusSearchPosition.disconnect(self.handlePosition)
+        self.stage.handleFeedbackMoveFinished(None)
+        self.finished(reason)
+        self.deleteLater()
+
+
 class CalibratedZLockMode(MotorizedZLockMode):
     """Use the inverse IR calibration to move directly to the target offset."""
 
@@ -777,6 +886,8 @@ class CalibratedZLockMode(MotorizedZLockMode):
         self.calibration = None
         self.calibration_error = ""
         self.last_focus_generation = None
+        self.last_ir_frame = None
+        self.focus_sweep = None
 
         settings = self.parameters.addSubSection("calibrated_z")
         settings.add(params.ParameterString(
@@ -788,6 +899,16 @@ class CalibratedZLockMode(MotorizedZLockMode):
 
     def applyCorrection(self, delta_z):
         LockMode.z_stage_functionality.correctFocus(delta_z, calibrated=True)
+
+    def cancelFocusScan(self):
+        if self.focus_sweep is None:
+            return False
+        self.focus_sweep.cancel()
+        return True
+
+    def finishFocusScan(self, finished, reason):
+        self.focus_sweep = None
+        finished(reason)
 
     def getCorrection(self, offset):
         offsets, positions = self.calibration
@@ -803,6 +924,12 @@ class CalibratedZLockMode(MotorizedZLockMode):
         return self.calibration_error
 
     def handleQPDUpdate(self, qpd_state):
+        if qpd_state.get("has_new_frame"):
+            self.last_ir_frame = qpd_state
+        if self.focus_sweep is not None:
+            LockMode.qpd_state = qpd_state
+            self.focus_sweep.handleReading(qpd_state)
+            return
         if self.amLocked():
             generation = LockMode.z_stage_functionality.focus_sample_generation
             if generation != self.last_focus_generation:
@@ -827,6 +954,7 @@ class CalibratedZLockMode(MotorizedZLockMode):
                 self.last_focus_generation == stage.focus_sample_generation)
 
     def newParameters(self, parameters):
+        self.cancelFocusScan()
         super().newParameters(parameters)
         if self.amLocked():
             LockMode.z_stage_functionality.invalidateFocusSample()
@@ -863,12 +991,61 @@ class CalibratedZLockMode(MotorizedZLockMode):
 
     def setLockTarget(self, target):
         if self.amLocked() and target != self.lm_target:
+            self.cancelFocusScan()
             LockMode.z_stage_functionality.invalidateFocusSample()
             self.setLockStatus(False)
         super().setLockTarget(target)
 
     def shouldEnableLockButton(self):
         return self.calibration is not None
+
+    def startFocusScan(self, scan_params, finished):
+        if (self.focus_sweep is not None or not self.amLocked() or
+                self.calibration is None or self.capture_target):
+            return False
+
+        settings = self.parameters.get(ScanMixin.sm_pname)
+        radius = scan_params.get("scan_range")
+        if radius is None or radius is False:
+            radius = settings.get("scan_range")
+        step = scan_params.get("scan_step", settings.get("scan_step"))
+        center = scan_params.get("z_center")
+        threshold = 0.001 * settings.get("offset_threshold")
+        minimum_sum = max(self.lm_min_sum, settings.get("minimum_sum"))
+        if (not all(math.isfinite(value) and value > 0.0 for value in (radius, step, threshold)) or
+                (center is not None and not math.isfinite(center))):
+            finished("Focus search range, step and offset threshold must be finite and positive.")
+            return True
+
+        offsets, _ = self.calibration
+        target = self.lm_target
+        if not offsets[0] <= target <= offsets[-1]:
+            finished("The focus lock target is outside the IR calibration range.")
+            return True
+
+        stage = LockMode.z_stage_functionality
+        frame = self.last_ir_frame
+        if frame is not None and stage.focusSampleIsFresh(frame.get("sample_started_at", -math.inf)):
+            offset = frame.get("two_spot_offset")
+            if offset is not None and offsets[0] <= offset <= offsets[-1] and frame["sum"] > self.lm_min_sum:
+                finished("The IR spots are in calibration range, but the focus lock did not settle.")
+                return True
+
+        def accepts(qpd_state):
+            offset = qpd_state.get("two_spot_offset")
+            return (offset is not None and offsets[0] <= offset <= offsets[-1] and
+                    abs(offset - target) <= threshold and qpd_state["sum"] > minimum_sum)
+
+        self.setLockStatus(False)
+        self.focus_sweep = MotorizedFocusSweep(
+            stage, radius, step, center, accepts,
+            lambda reason: self.finishFocusScan(finished, reason), parent=self)
+        self.focus_sweep.start()
+        return True
+
+    def stopLock(self):
+        super().stopLock()
+        self.cancelFocusScan()
 
 
 class OptimalLockMode(AlwaysOnLockMode):

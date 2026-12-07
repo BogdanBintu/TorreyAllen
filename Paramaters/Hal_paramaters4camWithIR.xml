@@ -416,6 +416,7 @@
 	      <calibrated_maximum_step_um type="float">50.00</calibrated_maximum_step_um>
 		  <move_settle_ms type="float">30.0</move_settle_ms>
 		  <check_move_tolerance type="boolean">False</check_move_tolerance>
+		  <move_timeout_s type="float">60</move_timeout_s>
 	    </focus_lock>
 	  </z_stage>
 	</devices>

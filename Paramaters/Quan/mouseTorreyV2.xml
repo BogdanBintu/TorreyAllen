@@ -208,9 +208,9 @@
     </locked>
     <scan validate="True">
       <minimum_sum type="float">10000.0</minimum_sum>
-      <offset_threshold type="float">750.0</offset_threshold>
-      <scan_range type="float">10.0</scan_range>
-      <scan_step type="float">0.1</scan_step>
+      <offset_threshold type="float">5000.0</offset_threshold>
+      <scan_range type="float">200.0</scan_range>
+      <scan_step type="float">5.0</scan_step>
     </scan>
   </focuslock>
   <illumination validate="True">

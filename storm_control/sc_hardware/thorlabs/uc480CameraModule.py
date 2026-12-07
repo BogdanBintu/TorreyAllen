@@ -100,10 +100,14 @@ class UC480ScanThread(QtCore.QThread):
         self.running = True
         while(self.running):
             sample_started_at = time.monotonic()
-            [power, offset, is_good] = self.camera.qpdScan(reps = self.reps)
+            power, offset, is_good, has_new_frame, two_spot_offset = self.camera.qpdScan(
+                reps=self.reps, include_fit_details=True)
             [image, x_off1, y_off1, x_off2, y_off2, sigma] = self.camera.getImage()
             self.qpd_update_signal.emit({"is_good" : is_good, # This is the flag for good fit values.
                                          "sample_started_at" : sample_started_at,
+                                         "has_new_frame" : has_new_frame,
+                                         "two_spot_offset" : (None if two_spot_offset is None
+                                                              else two_spot_offset * self.units_to_microns),
                                          "image" : image,
                                          "offset" : offset * self.units_to_microns,
                                          "sigma" : sigma,

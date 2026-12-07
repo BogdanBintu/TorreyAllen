@@ -163,6 +163,7 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
     so we have to adjust.
     """
     feedbackMoveFinished = QtCore.pyqtSignal(object)
+    focusSearchPosition = QtCore.pyqtSignal(object)
 
     def __init__(self, update_interval = None, velocity = None, encoder_scan = None,
                  xy_is_moving = None, **kwds):
@@ -198,6 +199,9 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
             self.focus_settle_time = settings.get("move_settle_ms", 80.0) / 1000.0
             if not 0.0 <= self.focus_settle_time < math.inf:
                 raise ValueError("Motorized focus lock move_settle_ms must be finite and nonnegative")
+            self.focus_move_timeout_s = settings.get("move_timeout_s", 5.0)
+            if not 0.0 < self.focus_move_timeout_s < math.inf:
+                raise ValueError("Motorized focus lock move_timeout_s must be finite and positive")
             self.focus_check_move_tolerance = settings.get("check_move_tolerance", True)
         self.move_velocity = float(velocity)
         if not math.isfinite(self.move_velocity) or self.move_velocity <= 0:
@@ -226,7 +230,7 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
         self.update_timer.setInterval(update_interval)
         self.update_timer.timeout.connect(self.handleUpdateTimer)
         self.update_timer.start()
-        
+
     def goAbsolute(self, z_pos):
         if self.encoder_scan_active or self.feedback_move_active or not math.isfinite(z_pos):
             return
@@ -292,7 +296,8 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
             if target != start_z and generation == self.focus_sample_generation and not self.focusIsSuspended():
                 self.invalidateEncoderRange()
                 move_requested = True
-                actual_z = self.z_stage.moveZAndWait(-target, settle_time=self.focus_settle_time,
+                actual_z = self.z_stage.moveZAndWait(-target, timeout=self.focus_move_timeout_s,
+                                                     settle_time=self.focus_settle_time,
                                                      tolerance=self.focus_move_tolerance,
                                                      check_tolerance=self.focus_check_move_tolerance)
                 self.setHardwarePosition(actual_z)
@@ -350,6 +355,53 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
             if was_active:
                 timer.start()
         self.feedback_polling_timers = []
+
+    def beginFocusSearch(self):
+        if (not self.running or not self.focus_lock_active or
+                self.focus_move_pending or self.focusIsSuspended()):
+            return False
+        self.beginFeedbackMove()
+        return True
+
+    def requestFocusSearchPosition(self, z_pos=None):
+        self.mustRun(task=self.readOrMoveFocusSearchZ,
+                     args=[z_pos, self.focus_sample_generation],
+                     ret_signal=self.focusSearchPosition)
+
+    def readOrMoveFocusSearchZ(self, z_pos, generation):
+        """Read or move Z in the hardware worker with the Tiger mutex held."""
+        if (not self.running or not self.focus_lock_active or generation != self.focus_sample_generation or
+                not self.feedback_move_active or self.encoder_scan_active or self.xy_is_moving()):
+            return None, "The Z stage became unavailable during the focus search."
+        try:
+            if self.z_stage.axisIsBusy("Z"):
+                raise tiger.TigerMoveError("Motorized Z is busy")
+            if z_pos is None:
+                raw_z = self.z_stage.axesPositionStrict(("Z",))["z"]
+            else:
+                target = self.feedbackTarget(z_pos)
+                self.invalidateEncoderRange()
+                raw_z = self.moveAtPositioningSpeed(lambda: self.z_stage.moveZAndWait(
+                    target, timeout=10.0, settle_time=self.focus_settle_time,
+                    tolerance=self.focus_move_tolerance, check_tolerance=self.focus_check_move_tolerance))
+            self.feedbackTarget(-raw_z)
+            return raw_z, None
+        except Exception as error:
+            self.focus_move_failed = True
+            logger.exception("Motorized Z focus search failed")
+            return None, "Motorized Z focus search failed. {}".format(error)
+
+    def moveAtPositioningSpeed(self, move):
+        """Caller holds the Tiger mutex while changing speeds and moving."""
+        scan = self.encoder_scan
+        try:
+            self.z_stage.checkMoveAck(self.z_stage.zSetVelocity(self.move_velocity),
+                                      "motorized Z positioning speed")
+            return move()
+        finally:
+            if scan is not None and scan.settings.enabled:
+                self.z_stage.checkMoveAck(self.z_stage.zSetVelocity(scan.settings.speed_mm_per_s),
+                                          "encoder Z scan speed restore")
 
     def handleRestartTimer(self):
         if not self.encoder_scan_active and not self.feedback_move_active:
@@ -581,6 +633,8 @@ class TigerController(stageModule.StageModule):
     def startEncoderScan(self):
         fn = self.z_stage_fn
         focus_z = None
+        if fn is not None and fn.feedback_move_active:
+            raise EncoderScanError("Wait for the motorized Z move to finish before starting an encoder scan")
         if fn is not None and fn.focus_lock_active:
             if self.controller.axisIsBusy("Z"):
                 raise EncoderScanError("Wait for motorized Z to settle before starting an encoder scan")
@@ -599,7 +653,7 @@ class TigerController(stageModule.StageModule):
         # Require a stopped axis and a valid readback. The return error
         # becomes a warning once the actual position is known to be in bounds.
         stage = self.z_stage_fn
-        raw_z = self.moveAtPositioningSpeed(
+        raw_z = stage.moveAtPositioningSpeed(
             lambda: self.controller.moveZAndWait(focus_z, timeout=10.0, check_tolerance=False))
         stage.setHardwarePosition(raw_z)
         actual_z = stage.getCurrentPosition()
@@ -802,7 +856,9 @@ class TigerController(stageModule.StageModule):
                 z_target = -1.0 if value is None else float(value)
                 if not math.isfinite(z_target):
                     raise ValueError("stage_z must be finite")
-            except (TypeError, ValueError) as error:
+                if self.z_stage_fn is not None and self.z_stage_fn.feedback_move_active:
+                    raise tiger.TigerMoveError("Wait for the motorized Z move or focus search to finish")
+            except (TypeError, ValueError, tiger.TigerMoveError) as error:
                 tcp_message.setError(True, str(error))
                 message.addResponse(halMessage.HalMessageResponse(
                     source=self.module_name, data={"handled": True}))
@@ -875,24 +931,12 @@ class TigerController(stageModule.StageModule):
         self.controller_mutex.lock()
         try:
             self.z_stage_fn.invalidateEncoderRange()
-            pos = self.moveAtPositioningSpeed(lambda: self.controller.moveXYZAndWait(
+            pos = self.z_stage_fn.moveAtPositioningSpeed(lambda: self.controller.moveXYZAndWait(
                 x, y, raw_z, **self.stage_functionality.move_wait_settings))
             self.z_stage_fn.setHardwarePosition(pos["z"])
             return pos
         finally:
             self.controller_mutex.unlock()
-
-    def moveAtPositioningSpeed(self, move):
-        """Caller holds the Tiger mutex while changing speeds and moving."""
-        scan = self.encoder_scan
-        try:
-            self.controller.checkMoveAck(self.controller.zSetVelocity(self.z_stage_fn.move_velocity),
-                                         "motorized Z positioning speed")
-            return move()
-        finally:
-            if scan is not None and scan.settings.enabled:
-                self.controller.checkMoveAck(self.controller.zSetVelocity(scan.settings.speed_mm_per_s),
-                                             "encoder Z scan speed restore")
 
     def startFilm(self, message):
         if self.encoder_parameters.get("encoder_scan.enabled"):

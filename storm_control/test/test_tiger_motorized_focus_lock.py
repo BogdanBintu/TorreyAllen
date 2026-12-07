@@ -83,6 +83,7 @@ class MotorizedFocusLockTests(unittest.TestCase):
         self.stage.update_timer.stop()
         self.stage.restart_timer.stop()
         self.controller.stage_functionality.update_timer.stop()
+        self.control.check_focus_timer.stop()
         self.view.close()
         lockModes.LockMode.qpd_state = self.old_qpd_state
         lockModes.LockMode.z_stage_functionality = self.old_stage
@@ -99,11 +100,12 @@ class MotorizedFocusLockTests(unittest.TestCase):
     def runCorrection(self):
         self.runInPlace(self.stage, **self.corrections.pop(0))
 
-    def sendReading(self, offset, good=True, sample_started_at=None):
+    def sendReading(self, offset, good=True, sample_started_at=None, paired=True, has_frame=True):
         if sample_started_at is None:
             sample_started_at = time.monotonic()
         self.mode.handleQPDUpdate({"is_good": good, "offset": offset, "sum": 50000.0,
-                                   "sample_started_at": sample_started_at})
+                                   "sample_started_at": sample_started_at, "has_new_frame": has_frame,
+                                   "two_spot_offset": offset if good and paired else None})
 
     def selectCalibratedZ(self, points):
         settings = self.view.getParameters().copy()
@@ -130,6 +132,25 @@ class MotorizedFocusLockTests(unittest.TestCase):
     def stopFilm(self):
         self.controller.stopFilm(halMessage.HalMessage(
             m_type="stop film", data={"film settings": self.settings}))
+
+    def checkFocus(self, **settings):
+        data = {"num_focus_checks": 1, "focus_scan": True, "scan_range": 2.0, "scan_step": 1.0}
+        data.update(settings)
+        request = tcpMessage.TCPMessage(message_type="Check Focus Lock", message_data=data)
+        message = halMessage.HalMessage(m_type="tcp message", data={"tcp message": request})
+        message.incRefCount()
+        self.assertTrue(self.control.handleTCPMessage(message))
+        message.decRefCount()
+        return request, message
+
+    def armForFocusSearch(self):
+        self.selectCalibratedZ("[[42, -400], [46, 0], [50, 400]]")
+        settings = self.view.getParameters().copy()
+        settings.setv("scan.offset_threshold", 150.0)
+        self.view.newParameters(settings)
+        self.view.ui.lockButton.click()
+        self.sendReading(0.2)
+        self.sendReading(0.0, good=False)
 
     def test_always_on_latches_valid_ir_and_unlocks_in_place(self):
         self.assertEqual(self.mode.getName(), "Always On")
@@ -357,3 +378,115 @@ class MotorizedFocusLockTests(unittest.TestCase):
         self.assertFalse(self.corrections)
         self.sendReading(0.3)
         self.assertAlmostEqual(self.corrections[0]["args"][0], -0.5)
+
+    def test_dave_recovers_spot_pair_then_confirms_original_target(self):
+        self.enableEncoderScan()
+        self.armForFocusSearch()
+        request, message = self.checkFocus()
+        self.control.handleCheckFocusLock()
+        self.runCorrection()  # Read the actual pre-search Z.
+        during_move = time.monotonic()
+        self.runCorrection()
+        self.assertEqual(self.stage.getCurrentPosition(), 44.0)
+        self.assertTrue(self.stage.focusIsSuspended())
+
+        self.sendReading(0.2, sample_started_at=during_move)
+        self.sendReading(0.2, has_frame=False)
+        self.assertFalse(self.corrections)
+        self.sendReading(0.2, paired=False)
+        self.runCorrection()
+        self.assertEqual(self.stage.getCurrentPosition(), 45.0)
+        self.sendReading(0.0)  # Two valid spots but 200 nm from the target.
+        self.runCorrection()
+        self.assertEqual(self.stage.getCurrentPosition(), 46.0)
+        self.sendReading(0.15)
+        self.assertEqual(message.getRefCount(), 1)
+        self.assertIsNone(request.getResponse("focus_status"))
+        self.assertFalse(self.stage.focusIsSuspended())
+        self.assertAlmostEqual(self.mode.getLockTarget(), 0.2)
+
+        self.sendReading(0.15)
+        self.runCorrection()
+        self.assertAlmostEqual(self.stage.getCurrentPosition(), 46.5)
+        for _ in range(3):
+            self.sendReading(0.2)
+        self.control.handleCheckFocusLock()
+        self.assertTrue(request.getResponse("focus_status"))
+        self.assertEqual(message.getRefCount(), 0)
+        self.assertIn("S Z=0.012000", self.fake.commands)
+        self.assertIsNone(self.controller.encoder_scan.prepared_settings)
+
+    def test_dave_exhausted_focus_search_obeys_limits_and_restores_z(self):
+        self.armForFocusSearch()
+        self.fake.z_units = -2490.0
+        request, message = self.checkFocus()
+        self.control.handleCheckFocusLock()
+        self.runCorrection()
+        for expected_z in (247.0, 248.0, 249.0, 250.0):
+            self.runCorrection()
+            self.assertEqual(self.stage.getCurrentPosition(), expected_z)
+            self.sendReading(0.0, good=False)
+        self.assertIsNone(request.getResponse("focus_status"))
+        self.runCorrection()
+        self.assertFalse(request.getResponse("focus_status"))
+        self.assertIn("found no IR spot pair", request.getErrorMessage())
+        self.assertEqual(message.getRefCount(), 0)
+        self.assertEqual(self.stage.getCurrentPosition(), 249.0)
+        self.assertFalse(self.stage.focusIsSuspended())
+        self.assertEqual(self.mode.getLockTarget(), 0.2)
+
+    def test_dave_focus_search_returns_to_start_if_camera_stops(self):
+        self.armForFocusSearch()
+        request, message = self.checkFocus()
+        self.control.handleCheckFocusLock()
+        self.runCorrection()
+        self.runCorrection()
+        self.mode.focus_sweep.handleMissingSample()
+        self.runCorrection()
+
+        self.assertFalse(request.getResponse("focus_status"))
+        self.assertIn("waiting for a fresh IR image", request.getErrorMessage())
+        self.assertEqual(message.getRefCount(), 0)
+        self.assertEqual(self.stage.getCurrentPosition(), 46.0)
+        self.assertFalse(self.stage.focusIsSuspended())
+
+    def test_dave_does_not_search_when_a_usable_spot_pair_is_present(self):
+        self.armForFocusSearch()
+        self.sendReading(0.2)
+        request, message = self.checkFocus()
+        self.control.handleCheckFocusLock()
+
+        self.assertFalse(request.getResponse("focus_status"))
+        self.assertIn("IR spots are in calibration range", request.getErrorMessage())
+        self.assertEqual(message.getRefCount(), 0)
+        self.assertFalse(self.corrections)
+
+    def test_dave_focus_search_reports_rejected_motion_without_retrying(self):
+        self.armForFocusSearch()
+        request, message = self.checkFocus()
+        self.control.handleCheckFocusLock()
+        self.runCorrection()
+        self.fake.fail_prefix = "M Z="
+        with self.assertLogs(tigerModule.logger, level="ERROR"):
+            self.runCorrection()
+
+        self.assertFalse(request.getResponse("focus_status"))
+        self.assertIn("Tiger rejected", request.getErrorMessage())
+        self.assertEqual(message.getRefCount(), 0)
+        self.assertTrue(self.stage.focusIsSuspended())
+        self.assertFalse(self.corrections)
+
+    def test_dave_cancelled_focus_search_discards_queued_move(self):
+        self.armForFocusSearch()
+        request, message = self.checkFocus()
+        self.control.handleCheckFocusLock()
+        self.runCorrection()  # The lower end of the sweep has been queued.
+        self.control.cancelFocusCheck()
+        self.assertIsNone(request.getResponse("focus_status"))
+
+        self.runCorrection()
+        self.assertFalse(request.getResponse("focus_status"))
+        self.assertIn("cancelled", request.getErrorMessage())
+        self.assertEqual(message.getRefCount(), 0)
+        self.assertFalse(self.stage.focusIsSuspended())
+        self.assertFalse(any(command.startswith("M Z=") for command in self.fake.commands))

@@ -264,6 +264,8 @@ class FocusLock(halModule.HalModule):
         if message.isType("configuration"):
             if message.sourceIs("timing"):
                 self.control.setTimingFunctionality(message.getData()["properties"]["functionality"])
+            elif message.sourceIs("tcp_control") and not message.getData()["properties"]["connected"]:
+                self.control.cancelFocusCheck()
 
         elif message.isType("configure1"):
             self.sendMessage(halMessage.HalMessage(m_type = "add to menu",

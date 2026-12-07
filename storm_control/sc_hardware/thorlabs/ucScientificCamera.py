@@ -465,24 +465,36 @@ class CameraQPD(object):
     def getZeroDist(self):
         return self.zero_dist
 
-    def qpdScan(self, reps = 4):
+    def qpdScan(self, reps = 4, include_fit_details = False):
         """
         Returns [power, offset, is_good]
+        With fit details, append whether a new frame arrived and the
+        average offset from frames with two fitted spots.
         """
         power_total = 0.0
         offset_total = 0.0
         good_total = 0.0
+        has_new_frame = False
+        two_spot_offsets = []
         for i in range(reps):
             [power, n_good, offset] = self.singleQpdScan()
             power_total += power
             good_total += n_good
             offset_total += offset
+            if include_fit_details:
+                has_new_frame = has_new_frame or self.cam.has_new_frame
+                if n_good == 2.0:
+                    two_spot_offsets.append(0.5 * offset)
             
         power_total = power_total/float(reps)
         if (good_total > 0):
-            return [power_total, offset_total/good_total, True]
+            result = [power_total, offset_total/good_total, True]
         else:
-            return [power_total, 0, False]
+            result = [power_total, 0, False]
+        if include_fit_details:
+            two_spot_offset = sum(two_spot_offsets) / len(two_spot_offsets) if two_spot_offsets else None
+            result.extend([has_new_frame, two_spot_offset])
+        return result
 
     def setAOI(self):
         """
@@ -512,10 +524,9 @@ class CameraQPD(object):
 
         # Keep the focus-lock sum based on the original camera signal.
         power = numpy.sum(image, dtype=numpy.int64) - self.background
-        duplicate = power == self.last_power
+        duplicate = not self.cam.has_new_frame
         reference = self.background_reference
         if reference is not None:
-            duplicate = not self.cam.has_new_frame
             frame = self.getBackgroundFrame()
             if frame is not None:
                 self.image = self.subtractBackground(image, frame, reference)

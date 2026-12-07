@@ -354,7 +354,7 @@ class DACheckFocus(DaveAction):
     def handleReply(self, message):
         focus_status = message.getResponse("focus_status")
         
-        if not message.isTest() and not (focus_status == True):
+        if not message.isTest() and not message.hasError() and not (focus_status == True):
             error_message = "The focus is not locked."
             message.setError(True, error_message)
         

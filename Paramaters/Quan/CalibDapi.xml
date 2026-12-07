@@ -208,13 +208,13 @@
     </locked>
     <scan validate="True">
       <minimum_sum type="float">10000.0</minimum_sum>
-      <offset_threshold type="float">750.0</offset_threshold>
-      <scan_range type="float">10.0</scan_range>
-      <scan_step type="float">0.1</scan_step>
+      <offset_threshold type="float">5000.0</offset_threshold>
+      <scan_range type="float">200.0</scan_range>
+      <scan_step type="float">5.0</scan_step>
     </scan>
   </focuslock>
   <illumination validate="True">
-    <default_power type="custom">0.75,0.3,0.1,0.000,0.010</default_power>
+    <default_power type="custom">0.6,0.5,0.5,0.000,0.012</default_power>
     <on_off_state type="custom">False,False,False,False,False</on_off_state>
     <power_buttons type="custom">[[['Max', 1.0], ['Low', 0.1]], [['Max', 1.0], ['Low', 0.1]], [['Max', 1.0], ['Low', 0.1]], [['Max', 1.0], ['Low', 0.1]], [['Max', 1.0], ['Low', 0.1]]]</power_buttons>
     <shutters type="string">C:\TorreyAllen\Paramaters\750_647_561_405_shutter.xml</shutters>
