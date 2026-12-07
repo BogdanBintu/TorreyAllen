@@ -1,117 +1,99 @@
-import pythoncom
-from win32com.shell import shell,shellcon
+"""Run Dave's Windows folder transfer in a background process."""
+
+import argparse
 import os
+import stat
+import subprocess
+import sys
+import tempfile
 
-def _file_operation(src,dst=None,operation='copy',flags=shellcon.FOF_NOCONFIRMATION):
-    # @see IFileOperation
-    pfo = pythoncom.CoCreateInstance(shell.CLSID_FileOperation,None,pythoncom.CLSCTX_ALL,shell.IID_IFileOperation)
 
-    # Respond with Yes to All for any dialog
-    # @see http://msdn.microsoft.com/en-us/library/bb775799(v=vs.85).aspx
-    pfo.SetOperationFlags(flags)
+COPY_OPTIONS = ("/S", "/NOOFFLOAD", "/MT:32", "/TEE")
+QUIET_OPTIONS = ("/NJH", "/NJS", "/NFL", "/NDL", "/NC", "/NS", "/NP")
+RETRY_OPTIONS = ("/R:2", "/W:5")
 
-    if not isinstance(src,(tuple,list)):
-        src = (src,)
 
-    for f in src:
-        item = shell.SHCreateItemFromParsingName(f,None,shell.IID_IShellItem)
-        op = operation.strip().lower()
-        if op=='copy':
-            # Set the destionation folder
-            dst_ = shell.SHCreateItemFromParsingName(dst,None,shell.IID_IShellItem)
-
-            pfo.CopyItem(item,dst_) # Schedule an operation to be performed
-            os.system(r'robocopy "H:\test" "G:\test4" /R:1000 /W:30')
-        elif op=='move':
-            # Set the destionation folder
-            dst_ = shell.SHCreateItemFromParsingName(dst,None,shell.IID_IShellItem)
-            
-            pfo.MoveItem(item,dst_)
-        elif op=='delete':
-            pfo.DeleteItem(item)
-        else:
-            raise ValueError("Invalid operation {}".format(operation))
-
-    # @see http://msdn.microsoft.com/en-us/library/bb775780(v=vs.85).aspx
+def _check_paths(source_path, target_path, delete_source):
+    source = os.path.normcase(os.path.realpath(source_path))
+    target = os.path.normcase(os.path.realpath(target_path))
     try:
-        success = pfo.PerformOperations()
-    except:
-        print("Operation failed.")
-        success = 0
+        common = os.path.commonpath((source, target))
+    except ValueError:
+        common = None  # Separate drives or UNC shares.
+    if common in (source, target):
+        raise ValueError("Source and destination folders overlap")
 
-    # @see sdn.microsoft.com/en-us/library/bb775769(v=vs.85).aspx
-    aborted = pfo.GetAnyOperationsAborted()
-    return success is None and not aborted
-    
+    if delete_source:
+        source_entry = os.lstat(source_path)
+        attributes = getattr(source_entry, "st_file_attributes", 0)
+        if (os.path.ismount(source_path)
+                or stat.S_ISLNK(source_entry.st_mode)
+                or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise ValueError("Cannot delete a drive root, mount point, or directory link")
 
-def copy(src,dst,flags=shellcon.FOF_NOCONFIRMATION):
-    """ Copy files using the built in Windows File operations dialog
-    
-    Requires absolute paths. Does NOT create root destination folder if it doesn't exist.
-    
-    Overwrites and is recursive by default 
-    
-    @see http://msdn.microsoft.com/en-us/library/bb775799(v=vs.85).aspx for flags available
-    
+
+def _delete_folder(source_path):
+    # Concurrent transfers each need their own empty template.
+    with tempfile.TemporaryDirectory(prefix="dave-empty-") as empty_path:
+        result = subprocess.run(
+            ["robocopy", empty_path, source_path, "/MIR", "/MT:16", "/XJ", "/SL",
+             *QUIET_OPTIONS, *RETRY_OPTIONS],
+            stdout=subprocess.DEVNULL)
+        if result.returncode not in (0, 2):
+            raise RuntimeError(f"Robocopy deletion failed (exit code {result.returncode})")
+        os.rmdir(source_path)
+
+
+def sync(source_path, target_path, delete_source, force=False):
+    """Copy a folder and optionally delete it after verifying the transfer.
+
+    Keep the legacy force argument for callers. Robocopy now decides which files to skip.
     """
-    return _file_operation(src,dst,'copy',flags)
+    if not source_path or not target_path:
+        raise ValueError("Both source and destination folders are required")
+    source_path = os.path.abspath(source_path)
+    target_path = os.path.abspath(target_path)
+    source_info = os.stat(source_path)
+    if not stat.S_ISDIR(source_info.st_mode):
+        raise NotADirectoryError(source_path)
+    _check_paths(source_path, target_path, delete_source)
+    os.makedirs(target_path, exist_ok=True)
+    if os.path.samefile(source_path, target_path):
+        raise ValueError("Source and destination refer to the same folder")
 
-def move(src,dst,flags=shellcon.FOF_NOCONFIRMATION):
-    """ Move files using the built in Windows File operations dialog
-    
-    Requires absolute paths. Does NOT create root destination folder if it doesn't exist.
-    
-    @see http://msdn.microsoft.com/en-us/library/bb775799(v=vs.85).aspx for flags available
-    
-    """
-    return _file_operation(src,dst,'move',flags)
+    command = ["robocopy", source_path, target_path, *COPY_OPTIONS, *RETRY_OPTIONS]
+    result = subprocess.run(command)
+    # Bits 1 and 2 indicate copied files and destination extras. Bit 4 is a mismatch.
+    if not 0 <= result.returncode <= 3:
+        raise RuntimeError(f"Robocopy copy failed or found mismatches (exit code {result.returncode})")
 
-def delete(path,flags=shellcon.FOF_NOCONFIRMATION):
-    """ Delete files using the built in Windows File operations dialog
-    
-    Requires absolute paths.
-    
-    @see http://msdn.microsoft.com/en-us/library/bb775799(v=vs.85).aspx for flags available
-    
-    """
-    return _file_operation(path,None,'delete',flags)
+    if delete_source:
+        # Recheck metadata before purging in case any files changed during the copy.
+        result = subprocess.run([*command, "/L", *QUIET_OPTIONS], stdout=subprocess.DEVNULL)
+        if result.returncode not in (0, 2) or not os.path.isdir(target_path):
+            raise RuntimeError(f"Robocopy verification failed (exit code {result.returncode})")
+        if not os.path.samestat(source_info, os.stat(source_path)):
+            raise RuntimeError("Source folder was replaced during the transfer")
+        _delete_folder(source_path)
 
-def discrepant_files(source_path,target_path):
-    list_source = set(os.listdir(source_path))
-    list_target = set(os.listdir(target_path))
-    list_intersection = list_source.intersection(list_target)
-    for item in list_intersection:
-        if os.path.getsize(source_path+os.sep+item)==os.path.getsize(source_path+os.sep+item):
-            list_source.discard(item)
-    return list_source
-def sync(source_path,target_path,delete_source,force):
-    if os.path.exists(source_path):
-        if not os.path.exists(target_path):
-            os.makedirs(target_path)
-        list_source = set(os.listdir(source_path))
-        if force is False:
-            list_source = discrepant_files(source_path,target_path)
-        source_list = [source_path+os.sep+item for item in list_source]
-        #target_list = [target_path+os.sep+item for item in list_source]
-        if len(source_list)!=0:
-            #success = copy(source_list,target_path)
-            success = os.system(r'robocopy "source" "target" /R:1000 /W:30 /E'.replace('source',source_path).replace('target',target_path))
-            success = success==1
-        else:
-            success = True
-        if success:
-            list_source = discrepant_files(source_path,target_path)
-            success = len(list_source)==0
-        if success and delete_source:
-            delete(source_path)
-    
-    
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source_path")
+    parser.add_argument("target_path")
+    parser.add_argument("delete_source", choices=("True", "False"))
+    parser.add_argument("force", choices=("True", "False"), nargs="?", default="False",
+                        help=argparse.SUPPRESS)
+    args = parser.parse_args()
+
+    try:
+        sync(args.source_path, args.target_path, args.delete_source == "True", args.force == "True")
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f"Dave transfer failed for {args.source_path} to {args.target_path}: {error}",
+              file=sys.stderr, flush=True)
+        return 1
+    return 0
+
+
 if __name__ == "__main__":
-    import sys
-    source_path = sys.argv[1]
-    target_path = sys.argv[2]
-    delete_source = eval(sys.argv[3])
-    force = False
-    if len(sys.argv)>4:
-        force = eval(sys.argv[4])
-    sync(source_path,target_path,delete_source,force)
+    sys.exit(main())

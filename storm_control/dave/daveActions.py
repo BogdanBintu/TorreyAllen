@@ -10,6 +10,9 @@
 # Hazen 09/14
 #
 
+import os
+import subprocess
+import sys
 from xml.etree import ElementTree
 from PyQt5 import QtCore
 
@@ -632,7 +635,6 @@ class DALightEngineWakeup(DaveAction):
 #
 # This action starts a copy of folders.
 #
-import subprocess
 class DACopyFolders(DaveAction):
 
     ## __init__
@@ -709,16 +711,17 @@ class DACopyFolders(DaveAction):
     def start(self, dummy, test_mode):
         self.message.setTestMode(test_mode)
 
-        if self.message.isTest():
-            self.completeAction(self.message)
-        else:
-            print("Started copying folder " + str(self.source_path) + " to "+ str(self.target_path))
-            import storm_control
-            import os
-            master_folder = os.path.dirname(storm_control.__file__)
-            cmd = 'python "'+master_folder+r'\dave\copyFolders_windows.py" "'+ str(self.source_path) +'" "'+ str(self.target_path)+'" '+ str(self.delete_source)
-            p = subprocess.Popen(cmd)
-            self.completeAction(self.message)
+        if not self.message.isTest():
+            worker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "copyFolders_windows.py")
+            try:
+                subprocess.Popen([sys.executable, worker, self.source_path, self.target_path,
+                                  str(bool(self.delete_source))])
+            except (OSError, TypeError, ValueError) as error:
+                self.message.setError(True, f"Could not start the folder transfer: {error}")
+                self.completeActionWithError(self.message)
+                return
+            print(f"Started copying folder {self.source_path} to {self.target_path}")
+        self.completeAction(self.message)
 
 
 

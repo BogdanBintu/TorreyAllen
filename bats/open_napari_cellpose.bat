@@ -46,7 +46,14 @@ if /i not "%CONDA_DEFAULT_ENV%"=="%ENV_NAME%" (
 )
 
 echo Starting napari...
-napari
+rem With the napari-zarr-channels plugin installed, start napari with the
+rem extra "Mosaic" menu; otherwise start plain napari.
+python -c "import napari_zarr_channels.launch" 2>nul
+if errorlevel 1 (
+  napari
+) else (
+  python -m napari_zarr_channels.launch
+)
 if errorlevel 1 (
   echo napari exited with an error.
   pause
