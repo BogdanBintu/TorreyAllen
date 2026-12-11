@@ -11,6 +11,9 @@ import numpy
 import scipy.optimize
 import tifffile
 import time
+from collections import deque
+from dataclasses import dataclass, replace
+from typing import Optional
 
 from PyQt5 import QtCore
 
@@ -234,17 +237,20 @@ class LockedMixin(object):
             else:
                 self.lm_buffer[self.lm_counter] = 0
 
-            good_lock = bool(numpy.sum(self.lm_buffer) == self.lm_buffer_length)
+            self.updateLockStatus()
 
-            if good_lock:
-                self.last_good_z = LockMode.z_stage_functionality.getCurrentPosition()
+    def updateLockStatus(self):
+        good_lock = bool(numpy.sum(self.lm_buffer) == self.lm_buffer_length)
 
-            if (good_lock != self.good_lock):
-                self.setLockStatus(good_lock)
+        if good_lock:
+            self.last_good_z = LockMode.z_stage_functionality.getCurrentPosition()
 
-            self.lm_counter += 1
-            if (self.lm_counter == self.lm_buffer_length):
-                self.lm_counter = 0
+        if good_lock != self.good_lock:
+            self.setLockStatus(good_lock)
+
+        self.lm_counter += 1
+        if self.lm_counter == self.lm_buffer_length:
+            self.lm_counter = 0
             
     def newParameters(self, parameters):
         if hasattr(super(), "newParameters"):
@@ -888,14 +894,35 @@ class CalibratedZLockMode(MotorizedZLockMode):
         self.last_focus_generation = None
         self.last_ir_frame = None
         self.focus_sweep = None
+        self.qpd_offset_metric = None
 
-        settings = self.parameters.addSubSection("calibrated_z")
-        settings.add(params.ParameterString(
-            name="calibration_points", value="",
-            description="Measured [Z in microns, displayed IR offset in nm] pairs as a JSON array."))
-        settings.add(params.ParameterFloat(
-            name="tolerance_um", value=0.1,
-            description="Maximum remaining Z error in microns to consider the lock good."))
+        if not self.parameters.has("calibrated_z"):
+            settings = self.parameters.addSubSection("calibrated_z")
+            settings.add(params.ParameterString(
+                name="calibration_points", value="",
+                description="Measured [Z in microns, displayed IR offset in nm] pairs as a JSON array."))
+            settings.add(params.ParameterFloat(
+                name="tolerance_um", value=0.1,
+                description="Maximum remaining Z error in microns to consider the lock good."))
+
+        # Keep these settings readable in saved presets even when only the
+        # original calibrated mode is listed in the focus-lock dropdown.
+        if not self.parameters.has("bracketed_z"):
+            settings = self.parameters.addSubSection("bracketed_z")
+            settings.add(params.ParameterInt(
+                name="samples_per_position", value=3,
+                description="Number of fresh two-spot IR readings in the median filter."))
+            settings.add(params.ParameterFloat(
+                name="history_max_age_s", value=20.0,
+                description="Maximum age of the absolute Z refinement measurements in seconds."))
+            settings.add(params.ParameterFloat(
+                name="sample_timeout_s", value=2.0,
+                description="Maximum age of IR frames used for correction or lock confirmation in seconds."))
+
+        if not self.parameters.has("calibrated_z.offset_metric"):
+            self.parameters.get("calibrated_z").add(params.ParameterString(
+                name="offset_metric", value="horizontal",
+                description="IR offset metric used when recording these calibration points."))
 
     def applyCorrection(self, delta_z):
         LockMode.z_stage_functionality.correctFocus(delta_z, calibrated=True)
@@ -962,6 +989,13 @@ class CalibratedZLockMode(MotorizedZLockMode):
 
         settings = parameters.get("calibrated_z")
         self.calibration = None
+        metric = settings.get("offset_metric", "horizontal").strip().lower()
+        if self.qpd_offset_metric is not None and metric != self.qpd_offset_metric:
+            self.calibration_error = (
+                "The IR camera uses '{}' offsets, but the calibration is for '{}'. "
+                "Enter calibration points measured with the current metric and set calibrated_z.offset_metric."
+                .format(self.qpd_offset_metric, metric))
+            return
         points_text = settings.get("calibration_points").strip()
         if not points_text:
             self.calibration_error = "Enter measured pairs in calibrated_z.calibration_points to enable Lock."
@@ -1046,6 +1080,311 @@ class CalibratedZLockMode(MotorizedZLockMode):
     def stopLock(self):
         super().stopLock()
         self.cancelFocusScan()
+
+
+@dataclass(frozen=True)
+class BracketedZSample:
+    z: Optional[float]
+    error: float
+    noise: float
+    timestamp: float
+
+    def hasReliableSign(self):
+        return abs(self.error) > max(1.0e-9, 3.0 * self.noise)
+
+
+class BracketedCalibratedZLockMode(CalibratedZLockMode):
+    """Adapt the relative calibration and safeguard each short convergence episode."""
+
+    def __init__(self, **kwds):
+        super().__init__(**kwds)
+        self.name = "Bracketed Calibrated Z"
+        self.samples = deque(maxlen=3)
+        self.samples_position = None
+        self.last_frame_at = None
+        self.context_generation = None
+        self.learned_response = None
+        self.resetRefinement()
+
+    def resetRefinement(self):
+        # Absolute Z endpoints are useful only while converging at this FOV.
+        # The learned *relative* calibration survives ordinary drift and films.
+        self.bracket = None
+        self.pending_sample = None
+        self.local_response = None
+        self.local_response_at = None
+        self.stalled_sample = None
+
+    def clearSamples(self):
+        self.samples.clear()
+        self.samples_position = None
+        if self.lm_buffer is not None:
+            self.lm_buffer.fill(0)
+            self.lm_counter = 0
+        if self.good_lock:
+            self.setLockStatus(False)
+
+    def newParameters(self, parameters):
+        old_calibration = self.calibration
+        super().newParameters(parameters)
+        self.resetRefinement()
+        self.clearSamples()
+        if (old_calibration is None or self.calibration is None or
+                any(not numpy.array_equal(old, new) for old, new in zip(old_calibration, self.calibration))):
+            self.learned_response = None
+
+        settings = parameters.get("bracketed_z")
+        count = settings.get("samples_per_position")
+        self.history_max_age_s = settings.get("history_max_age_s")
+        self.sample_timeout_s = settings.get("sample_timeout_s")
+        if (count < 1 or not all(math.isfinite(value) and value > 0.0 for value in
+                                 (self.history_max_age_s, self.sample_timeout_s))):
+            self.calibration = None
+            self.calibration_error = "Bracketed Z requires a positive sample count and finite positive timeouts."
+            return
+        self.samples = deque(maxlen=count)
+
+    def startLock(self, target=None):
+        self.learned_response = None
+        self.resetRefinement()
+        self.clearSamples()
+        super().startLock(target)
+
+    def stopLock(self):
+        self.resetRefinement()
+        self.clearSamples()
+        super().stopLock()
+
+    def setLockTarget(self, target):
+        if self.capture_target or target != self.lm_target:
+            self.learned_response = None
+            self.resetRefinement()
+            self.clearSamples()
+        super().setLockTarget(target)
+
+    def isGoodLock(self):
+        stage = LockMode.z_stage_functionality
+        return (self.amLocked() and super().isGoodLock() and not stage.focus_move_pending and
+                self.last_frame_at is not None and
+                time.monotonic() - self.last_frame_at <= self.sample_timeout_s)
+
+    def handleQPDUpdate(self, qpd_state):
+        if self.focus_sweep is not None:
+            super().handleQPDUpdate(qpd_state)
+            return
+
+        LockMode.qpd_state = qpd_state
+        if qpd_state.get("has_new_frame"):
+            self.last_ir_frame = qpd_state
+        if not self.amLocked():
+            return
+
+        stage = LockMode.z_stage_functionality
+        if self.context_generation != stage.focus_context_generation:
+            self.context_generation = stage.focus_context_generation
+            self.resetRefinement()
+            self.clearSamples()
+        if self.last_focus_generation != stage.focus_sample_generation:
+            self.last_focus_generation = stage.focus_sample_generation
+            self.clearSamples()
+        if stage.focusIsSuspended():
+            self.resetRefinement()
+            self.clearSamples()
+            return
+        if stage.focus_move_pending:
+            self.clearSamples()
+            return
+
+        # Missing camera polls are not bad fits or additional measurements.
+        # Nevertheless, a camera that has stopped producing frames cannot
+        # continue to report a confirmed lock.
+        now = time.monotonic()
+        if not qpd_state.get("has_new_frame"):
+            if self.last_frame_at is None or now - self.last_frame_at > self.sample_timeout_s:
+                self.clearSamples()
+            return
+        timestamp = qpd_state.get("sample_started_at", -math.inf)
+        if (not stage.focusSampleIsFresh(timestamp) or
+                not math.isfinite(timestamp) or now - timestamp > self.sample_timeout_s or
+                (self.last_frame_at is not None and timestamp <= self.last_frame_at)):
+            return
+        if self.last_frame_at is not None and timestamp - self.last_frame_at > self.sample_timeout_s:
+            self.clearSamples()
+        self.last_frame_at = timestamp
+
+        pair_offset = qpd_state.get("two_spot_offset")
+        if (pair_offset is None or
+                not self.hasGoodSignal(dict(qpd_state, offset=pair_offset))):
+            self.resetRefinement()
+            self.clearSamples()
+            return
+
+        z = stage.getCurrentPosition() if stage.have_position else None
+        if self.samples and z != self.samples_position:
+            # A position change without a completed correction invalidates
+            # samples collected at the previous encoder position.
+            self.resetRefinement()
+            self.clearSamples()
+        self.samples_position = z
+        while self.samples and timestamp - self.samples[0][0] > self.sample_timeout_s:
+            self.samples.popleft()
+        self.samples.append((timestamp, pair_offset))
+        if len(self.samples) < self.samples.maxlen:
+            self.lm_buffer.fill(0)
+            self.lm_counter = 0
+            if self.good_lock:
+                self.setLockStatus(False)
+            return
+
+        readings = numpy.asarray([sample[1] for sample in self.samples])
+        if self.capture_target:
+            self.setLockTarget(float(numpy.median(readings)))
+            return
+
+        offsets, positions = self.calibration
+        # Use only differences in the inverse calibration. No absolute
+        # relationship between the coverslip height and motor Z is assumed.
+        errors = numpy.interp(readings, offsets, positions) - numpy.interp(self.lm_target, offsets, positions)
+        error = float(numpy.median(errors))
+        noise = float(numpy.median(numpy.abs(errors - error)))
+        sample = BracketedZSample(z, error, noise, timestamp)
+        self.observeCorrection(sample, stage)
+        correction, in_tolerance = self.chooseCorrection(sample, stage)
+
+        self.lm_buffer[self.lm_counter] = in_tolerance
+        if correction != 0.0 and stage.correctFocus(
+                correction, calibrated=True, reference_z=z, sample_generation=self.last_focus_generation):
+            self.pending_sample = (self.last_focus_generation, sample)
+        self.updateLockStatus()
+        if self.good_lock:
+            if self.local_response is not None:
+                # Transfer a dimensionless response factor, not an absolute
+                # Z target. Bound and smooth it for the next drift episode.
+                response = min(10.0, max(0.1, self.local_response))
+                self.learned_response = (response if self.learned_response is None else
+                                         0.5 * (response + self.learned_response))
+            self.resetRefinement()
+
+    def observeCorrection(self, sample, stage):
+        if self.bracket is not None and any(
+                sample.timestamp - endpoint.timestamp > self.history_max_age_s for endpoint in self.bracket):
+            self.bracket = None
+        if (self.local_response_at is not None and
+                sample.timestamp - self.local_response_at > self.history_max_age_s):
+            self.local_response = None
+            self.local_response_at = None
+
+        previous = None
+        reliable_response = True
+        if self.pending_sample is not None:
+            generation, before = self.pending_sample
+            self.pending_sample = None
+            move = stage.last_focus_correction
+            if (move is None or move[0] != generation or sample.z != move[2] or
+                    sample.timestamp - before.timestamp > self.history_max_age_s):
+                self.resetRefinement()
+                return
+
+            previous = replace(before, z=move[1])
+            dz = sample.z - previous.z
+            if abs(dz) < 0.5 * stage.focus_minimum_step:
+                self.stalled_sample = sample
+                return
+            change = sample.error - previous.error
+            response = change / dz
+            reliable_response = (math.isfinite(response) and response > 0.0 and
+                                 abs(change) > max(1.0e-9, 3.0 * (previous.noise + sample.noise)))
+            if reliable_response:
+                self.local_response = response
+                self.local_response_at = sample.timestamp
+
+        if sample.z is None:
+            return
+        if self.bracket is not None:
+            a, b = self.bracket
+            if not a.z <= sample.z <= b.z:
+                self.bracket = None
+            else:
+                # At an interior Z, a monotone response should also lie
+                # between the two endpoint errors. A substantial violation
+                # means the specimen may have drifted during refinement.
+                margin = max(3.0 * (a.noise + b.noise + sample.noise),
+                             max(self.tolerance_um, stage.focus_minimum_step) *
+                             (self.learned_response or 1.0))
+                if not min(a.error, b.error) - margin <= sample.error <= max(a.error, b.error) + margin:
+                    self.resetRefinement()
+                    return
+                if sample.hasReliableSign():
+                    if (sample.error < 0.0) == (a.error < 0.0):
+                        a = sample
+                    else:
+                        b = sample
+                    self.bracket = (a, b) if a.z < b.z else None
+
+        if (self.bracket is None and previous is not None and previous.z != sample.z and
+                previous.hasReliableSign() and sample.hasReliableSign() and
+                (previous.error < 0.0) != (sample.error < 0.0)):
+            self.bracket = tuple(sorted((previous, sample), key=lambda point: point.z))
+        if not reliable_response and self.bracket is None:
+            # No measurable response to a move: don't repeatedly drive Z
+            # towards a travel limit based on an unreliable extrapolation.
+            self.stalled_sample = sample
+
+    def chooseCorrection(self, sample, stage):
+        minimum = stage.focus_minimum_step
+        tolerance = max(self.tolerance_um, minimum)
+        response = self.local_response or self.learned_response or 1.0
+        if self.stalled_sample is not None:
+            stalled = self.stalled_sample
+            if (sample.z != stalled.z or
+                    abs(sample.error - stalled.error) > max(response * minimum,
+                                                           3.0 * (sample.noise + stalled.noise))):
+                self.resetRefinement()
+                response = self.learned_response or 1.0
+
+        # A secant slope across a nonlinear interval is not necessarily the
+        # slope at the root. Once a reliable bracket exists, keep narrowing
+        # it to the Z tolerance unless the measured error is already
+        # indistinguishable from zero.
+        refine_bracket = False
+        if self.bracket is not None:
+            a, b = self.bracket
+            width = b.z - a.z
+            refine_bracket = width > tolerance + 1.0e-9 and sample.hasReliableSign()
+
+        if not refine_bracket and abs(sample.error) <= tolerance * response:
+            return 0.0, abs(sample.error) + 2.0 * sample.noise <= tolerance * response
+        if self.stalled_sample is not None or not sample.hasReliableSign():
+            return 0.0, False
+
+        if self.bracket is None:
+            # A calibrated first step, or a secant extrapolation following
+            # a reliable move that did not yet cross the target.
+            correction = -sample.error / response
+        else:
+            a, b = self.bracket
+            width = b.z - a.z
+            candidate = a.z - a.error * width / (b.error - a.error)
+            # A secant step near an endpoint can make very slow progress.
+            # Require it to lie inside the central 80% of the bracket.
+            if not a.z + 0.1 * width <= candidate <= b.z - 0.1 * width:
+                candidate = a.z + 0.5 * width
+            correction = candidate - sample.z
+            if abs(correction) < minimum:
+                correction = math.copysign(minimum, correction)
+                if not a.z < sample.z + correction < b.z:
+                    self.stalled_sample = sample
+                    return 0.0, False
+
+        if sample.z is not None:
+            target = min(stage.getMaximum(), max(stage.getMinimum(), sample.z + correction))
+            correction = target - sample.z
+        if math.isclose(abs(correction), minimum, rel_tol=0.0, abs_tol=1.0e-9):
+            correction = math.copysign(minimum, correction)
+        if not math.isfinite(correction) or abs(correction) < minimum:
+            self.stalled_sample = sample
+            return 0.0, False
+        return correction, False
 
 
 class OptimalLockMode(AlwaysOnLockMode):

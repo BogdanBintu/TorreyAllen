@@ -59,6 +59,9 @@ class UC480QPDCameraFunctionality(hardwareModule.BufferedFunctionality, lockModu
         # The minimum step size of AOI adjustments for these cameras is 2 pixels.
         #
         return 2
+
+    def getOffsetMetric(self):
+        return self.camera.offset_metric
         
     def getOffset(self):
         #
@@ -158,6 +161,7 @@ class UC480Camera(hardwareModule.HardwareModule):
                                                        pixel_clock = configuration.get("pixel_clock", 30),
                                                        sigma = configuration.get("sigma"),
                                                        transpose = configuration.get("transpose", False),
+                                                       offset_metric = configuration.get("offset_metric", "horizontal"),
                                                        x_width = configuration.get("x_width"),
                                                        y_width = configuration.get("y_width"))
             
@@ -174,6 +178,7 @@ class UC480Camera(hardwareModule.HardwareModule):
                                                      pixel_clock = configuration.get("pixel_clock", 30),
                                                      sigma = configuration.get("sigma"),
                                                      transpose = configuration.get("transpose", False),
+                                                     offset_metric = configuration.get("offset_metric", "horizontal"),
                                                      x_width = configuration.get("x_width"),
                                                      y_width = configuration.get("y_width"))
 
@@ -188,6 +193,7 @@ class UC480Camera(hardwareModule.HardwareModule):
                                                         pixel_clock = configuration.get("pixel_clock", 30),
                                                         sigma = configuration.get("sigma"),
                                                         transpose = configuration.get("transpose", False),
+                                                        offset_metric = configuration.get("offset_metric", "horizontal"),
                                                         x_width = configuration.get("x_width"),
                                                         y_width = configuration.get("y_width"))
             

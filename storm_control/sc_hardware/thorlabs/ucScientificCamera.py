@@ -12,6 +12,7 @@ from thorlabs_tsi_sdk.tl_camera import TLCameraSDK
 import ctypes
 import ctypes.util
 import ctypes.wintypes
+import math
 import numpy
 import os
 from pathlib import Path
@@ -277,9 +278,14 @@ class CameraQPD(object):
                  x_width = None,
                  y_width = None,
                  transpose = False,
+                 offset_metric = "horizontal",
                  **kwds):
         super().__init__(**kwds)
 
+        self.offset_metric = offset_metric.strip().lower()
+        if self.offset_metric not in ("horizontal", "euclidean", "lower_corners", "upper_corners"):
+            raise ValueError("Unknown IR offset_metric {!r}. Use horizontal, euclidean, lower_corners or upper_corners.".format(
+                offset_metric))
         self.allow_single_fits = allow_single_fits
         self.background = background
         self.background_reference = None
@@ -316,14 +322,20 @@ class CameraQPD(object):
         self.cam.setPixelClock(pixel_clock)
         self.cam.setFrameRate(verbose = True)
 
-        # Use the dimensions reported by the camera for transposed crops.
-        fit_width = self.cam.im_width if transpose else self.x_width
-        fit_height = self.cam.im_height if transpose else self.y_width
+        # The 2D metrics use actual pixel coordinates in the fitted image.
+        # Retain the historical split and reference for horizontal mode.
+        use_reported_size = transpose or self.offset_metric != "horizontal"
+        fit_width = self.cam.im_width if use_reported_size else self.x_width
+        fit_height = self.cam.im_height if use_reported_size else self.y_width
         self.half_x = int(fit_width // 2)
         self.half_y = int(fit_height // 2)
-        self.right_fit_start = self.half_x if transpose else -self.half_x
+        self.right_fit_start = self.half_x if use_reported_size else -self.half_x
         self.X = numpy.arange(fit_height) - 0.5 * fit_height
         self.zero_dist = 0.5 * fit_width
+        if self.offset_metric in ("lower_corners", "upper_corners"):
+            # Mean corner distance for a nominal pair centered vertically,
+            # one quarter of the image width in from either side.
+            self.zero_dist = math.hypot((fit_width - 1) / 4.0, (fit_height - 1) / 2.0)
 
     def adjustAOI(self, dx, dy):
         if self.cam.transpose:
@@ -366,7 +378,10 @@ class CameraQPD(object):
         self.y_off2 = 0.0
 
         total_good = 0
-        data_band = data[self.half_y-15:self.half_y+15,:]
+        use_2d = self.offset_metric != "horizontal"
+        # The historical moment mode measures a narrow horizontal band.
+        # For a 2D metric we need the vertical centroid of each whole half.
+        data_band = data if use_2d else data[self.half_y-15:self.half_y+15,:]
 
         # Moment for the object in the left half of the picture.
         data_ave = numpy.average(data_band[:,:self.half_x], axis = 0)
@@ -378,6 +393,9 @@ class CameraQPD(object):
             x = numpy.arange(data_ave.size)
             self.y_off1 = numpy.sum(x * data_ave) / power1 - self.half_x
             dist1 = abs(self.y_off1)
+            if use_2d:
+                rows = numpy.sum(data_band[:, :self.half_x], axis=1, dtype=float)
+                self.x_off1 = numpy.dot(numpy.arange(rows.size), rows) / numpy.sum(rows) - self.half_y
 
         # Moment for the object in the right half of the picture.
         data_ave = numpy.average(data_band[:,self.half_x:], axis = 0)
@@ -389,12 +407,39 @@ class CameraQPD(object):
             x = numpy.arange(data_ave.size)
             self.y_off2 = numpy.sum(x * data_ave) / power2
             dist2 = abs(self.y_off2)
+            if use_2d:
+                rows = numpy.sum(data_band[:, self.half_x:], axis=1, dtype=float)
+                self.x_off2 = numpy.dot(numpy.arange(rows.size), rows) / numpy.sum(rows) - self.half_y
 
         # The moment calculation is too fast. This is to slow things
         # down so that (hopefully) the camera doesn't freeze up.
         time.sleep(0.02)
         
         return [total_good, dist1, dist2]
+
+    def twoSpotDistance(self, data, dist1, dist2):
+        """Return the chosen distance in pixels for two valid spot centers."""
+        if self.offset_metric == "horizontal":
+            return dist1 + dist2
+
+        height, width = data.shape
+        # The fitters store row offsets in x_off and column offsets in
+        # y_off. Convert both half-image fits to full-image (column, row).
+        left_x = self.half_x + self.y_off1
+        right_x = self.half_x + self.y_off2
+        left_y = self.half_y + self.x_off1
+        right_y = self.half_y + self.x_off2
+        if not (0.0 <= left_x < self.half_x <= right_x < width and
+                0.0 <= left_y < height and 0.0 <= right_y < height):
+            return None
+
+        if self.offset_metric == "euclidean":
+            return math.hypot(right_x - left_x, right_y - left_y)
+
+        corner_y = height - 1 if self.offset_metric == "lower_corners" else 0
+        left_distance = math.hypot(left_x, left_y - corner_y)
+        right_distance = math.hypot(width - 1 - right_x, right_y - corner_y)
+        return 0.5 * (left_distance + right_distance)
 
     def getImage(self):
         return [self.image, self.x_off1, self.y_off1, self.x_off2, self.y_off2, self.sigma]
@@ -561,7 +606,7 @@ class CameraQPD(object):
 
         # One good fit.
         elif (total_good == 1):
-            if self.allow_single_fits:
+            if self.allow_single_fits and self.offset_metric == "horizontal":
                 return [power, 1.0, ((dist1 + dist2) - 0.5*self.zero_dist)]
             else:
                 return [power, 0.0, 0.0]
@@ -569,7 +614,10 @@ class CameraQPD(object):
         # Two good fits. This gets twice the weight of one good fit
         # if we are averaging.
         else:
-            return [power, 2.0, 2.0*((dist1 + dist2) - self.zero_dist)]
+            distance = self.twoSpotDistance(data, dist1, dist2)
+            if distance is None:
+                return [power, 0.0, 0.0]
+            return [power, 2.0, 2.0 * (distance - self.zero_dist)]
 
 
 class CameraQPDCorrFit(CameraQPD):

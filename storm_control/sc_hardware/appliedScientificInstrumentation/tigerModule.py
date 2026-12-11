@@ -180,6 +180,8 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
         self.focus_move_failed = False
         self.focus_sample_generation = 0
         self.focus_sample_after = 0.0
+        self.focus_context_generation = 0
+        self.last_focus_correction = None
         self.focus_lock_enabled = self.hasParameter("focus_lock")
         if self.focus_lock_enabled:
             settings = self.getParameter("focus_lock")
@@ -257,9 +259,13 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
         self.focus_move_failed = False
         self.focus_lock_active = active
 
-    def invalidateFocusSample(self):
+    def invalidateFocusSample(self, *, correction=False):
         self.focus_sample_generation += 1
         self.focus_sample_after = time.monotonic()
+        # Corrections require a fresh IR frame, but their measured endpoints
+        # belong to the same convergence episode. Other moves reset it.
+        if not correction:
+            self.focus_context_generation += 1
 
     def focusSampleIsFresh(self, sample_started_at):
         return (not self.focus_move_pending and
@@ -270,18 +276,26 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
                 self.encoder_scan_active or self.feedback_move_active or
                 self.xy_is_moving() or time.monotonic() < self.manual_move_until)
 
-    def correctFocus(self, z_delta, *, calibrated=False):
+    def correctFocus(self, z_delta, *, calibrated=False, reference_z=None, sample_generation=None):
         if (not self.running or not self.focus_lock_active or self.focus_move_pending or
                 self.focusIsSuspended() or not math.isfinite(z_delta) or
                 abs(z_delta) < self.focus_minimum_step):
-            return
+            return False
+        if reference_z is not None and not math.isfinite(reference_z):
+            return False
+        generation = self.focus_sample_generation if sample_generation is None else sample_generation
+        if generation != self.focus_sample_generation:
+            return False
+        self.last_focus_correction = None
         self.focus_move_pending = True
         maximum_step = self.calibrated_focus_maximum_step if calibrated else self.focus_maximum_step
         step = math.copysign(min(abs(z_delta), maximum_step), z_delta)
-        self.mustRun(task=self.applyFocusCorrection, args=[step, self.focus_sample_generation],
+        self.mustRun(task=self.applyFocusCorrection,
+                     args=[step, generation, reference_z],
                      ret_signal=self.zStagePosition)
+        return True
 
-    def applyFocusCorrection(self, step, generation):
+    def applyFocusCorrection(self, step, generation, reference_z=None):
         """Run under the shared Tiger mutex. Use a measured, settled Z position."""
         target = None
         move_requested = False
@@ -292,6 +306,12 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
             self.setHardwarePosition(self.z_stage.axesPositionStrict(("Z",))["z"])
             start_z = self.z_position
             self.feedbackTarget(start_z)
+            if reference_z is not None and not math.isclose(start_z, reference_z, rel_tol=0.0, abs_tol=1.0e-6):
+                # The IR measurement was paired with an older encoder
+                # position (for example after movement from the joystick).
+                # Require a new sample instead of moving from the old pose.
+                self.invalidateFocusSample()
+                return self.z_position
             target = min(self.maximum, max(self.minimum, start_z + step))
             if target != start_z and generation == self.focus_sample_generation and not self.focusIsSuspended():
                 self.invalidateEncoderRange()
@@ -302,6 +322,7 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
                                                      check_tolerance=self.focus_check_move_tolerance)
                 self.setHardwarePosition(actual_z)
                 self.feedbackTarget(self.z_position)
+            self.last_focus_correction = (generation, start_z, self.z_position)
         except tiger.TigerPositionBusy:
             # The next IR reading can try again after the axis stops.
             pass
@@ -314,7 +335,7 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
                                  start_z, target)
         finally:
             if move_requested:
-                self.invalidateFocusSample()
+                self.invalidateFocusSample(correction=True)
             self.focus_move_pending = False
         return self.z_position
 

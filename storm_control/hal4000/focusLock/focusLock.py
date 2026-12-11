@@ -190,6 +190,11 @@ class FocusLockView(halDialog.HalDialog):
         #
         if (name == "qpd"):
             self.qpd_minimum_sum = functionality.getParameter("sum_warning_low")
+            get_metric = getattr(functionality, "getOffsetMetric", None)
+            metric = get_metric() if get_metric is not None else "horizontal"
+            for mode in self.modes:
+                if isinstance(mode, lockModes.CalibratedZLockMode):
+                    mode.qpd_offset_metric = metric
 
         self.lock_display.setFunctionality(name, functionality)
 

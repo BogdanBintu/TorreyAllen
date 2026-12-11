@@ -580,6 +580,8 @@
                 <!-- Transpose the camera crop before focus-lock fitting. -->
                 <transpose type="boolean">True</transpose>
                 <use_storm_analysis type="boolean">True</use_storm_analysis>
+                <!-- horizontal, euclidean, lower_corners or upper_corners -->
+                <offset_metric type="string">horizontal</offset_metric>
                 <units_to_microns type="float">0.1</units_to_microns> 
                 <pixel_clock type="int">5</pixel_clock>
                 <!-- Units_to microns: 0.25-25X,0.05 negative is because in the current setup the spots 
@@ -594,11 +596,18 @@
             <configuration>
                 <ir_laser type="string">none_irlaser</ir_laser>
                 <ir_power type="int">10</ir_power>
-                <lock_modes type="string">MotorizedZLockMode,CalibratedZLockMode,NoLockMode</lock_modes>
+                <lock_modes type="string">MotorizedZLockMode,CalibratedZLockMode,NoLockMode,BracketedCalibratedZLockMode</lock_modes>
                 <qpd type="string">uc480_camera</qpd>
 				<z_stage type="string">tiger_controller.z_stage</z_stage>
                 <parameters>
+                    <bracketed_z>
+                        <samples_per_position type="int">3</samples_per_position>
+                        <history_max_age_s type="float">20.0</history_max_age_s>
+                        <sample_timeout_s type="float">2.0</sample_timeout_s>
+                    </bracketed_z>
                     <calibrated_z>
+                        <!-- Metric used when these Z versus IR-offset pairs were measured. -->
+                        <offset_metric type="string">horizontal</offset_metric>
                         <!-- JSON array of measured [HAL Z in microns, displayed IR offset in nm] pairs. -->
                         <calibration_points type="string"></calibration_points>
                         <tolerance_um type="float">0.1</tolerance_um>
