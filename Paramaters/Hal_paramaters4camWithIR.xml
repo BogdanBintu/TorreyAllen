@@ -406,10 +406,10 @@
 	  <z_stage>
 	    <center type="float">0.0</center>
 	    <has_center_bar type="boolean">True</has_center_bar>
-	    <maximum type="float">250.0</maximum>
-	    <minimum type="float">-250.0</minimum>
-	    <warning_high type="float">225.0</warning_high>
-	    <warning_low type="float">-225.0</warning_low>	    
+	    <maximum type="float">750.0</maximum>
+	    <minimum type="float">-750.0</minimum>
+	    <warning_high type="float">725.0</warning_high>
+	    <warning_low type="float">-725.0</warning_low>	    
 	    <focus_lock>
 	      <minimum_step_um type="float">0.1</minimum_step_um>
 	      <maximum_step_um type="float">2.00</maximum_step_um>

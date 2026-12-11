@@ -1,0 +1,262 @@
+<?xml version="1.0" encoding="ISO-8859-1"?>
+<kilroy_configuration num_valves = "3" num_pumps = "1">
+  <valve_commands>
+    <valve_cmd name = "Set Hyb 1">
+      <valve_pos valve_ID = "1" port_ID = "1"></valve_pos>
+    </valve_cmd>
+    <valve_cmd name = "Set Hyb 2">
+      <valve_pos valve_ID = "1" port_ID = "2"></valve_pos>
+    </valve_cmd>
+    <valve_cmd name = "Set Hyb 3">
+      <valve_pos valve_ID = "1" port_ID = "3"></valve_pos>
+    </valve_cmd>
+    <valve_cmd name = "Set Hyb 4">
+      <valve_pos valve_ID = "1" port_ID = "4"></valve_pos>
+    </valve_cmd>
+    <valve_cmd name = "Set Hyb 5">
+      <valve_pos valve_ID = "1" port_ID = "5"></valve_pos>
+    </valve_cmd>
+    <valve_cmd name = "Set Hyb 6">
+      <valve_pos valve_ID = "1" port_ID = "6"></valve_pos>
+    </valve_cmd>
+    <valve_cmd name = "Set Hyb 7">
+      <valve_pos valve_ID = "1" port_ID = "7"></valve_pos>
+    </valve_cmd>
+    <valve_cmd name = "Set Hyb 8">
+      <valve_pos valve_ID = "1" port_ID = "8"></valve_pos>
+    </valve_cmd>
+    <valve_cmd name = "Set Hyb 9">
+      <valve_pos valve_ID = "1" port_ID = "9"></valve_pos>
+    </valve_cmd>
+    <valve_cmd name = "Set Hyb 10">
+      <valve_pos valve_ID = "1" port_ID = "10"></valve_pos>
+    </valve_cmd>
+    <valve_cmd name = "Set Hyb 11">
+      <valve_pos valve_ID = "1" port_ID = "11"></valve_pos>
+    </valve_cmd>
+    <valve_cmd name = "Set Hyb 12">
+      <valve_pos valve_ID = "1" port_ID = "12"></valve_pos>
+    </valve_cmd>
+    <valve_cmd name = "Set Hyb 13">
+      <valve_pos valve_ID = "1" port_ID = "13"></valve_pos>
+    </valve_cmd>    
+    <valve_cmd name = "Set Hyb 14">
+      <valve_pos valve_ID = "1" port_ID = "14"></valve_pos>
+    </valve_cmd>
+    <valve_cmd name = "Set Hyb 15">
+      <valve_pos valve_ID = "1" port_ID = "15"></valve_pos>
+    </valve_cmd>    
+    <valve_cmd name = "Set Hyb 16">
+      <valve_pos valve_ID = "1" port_ID = "16"></valve_pos>
+    </valve_cmd>
+    <valve_cmd name = "Set Hyb 17">
+      <valve_pos valve_ID = "1" port_ID = "17"></valve_pos>
+    </valve_cmd>   
+    <valve_cmd name = "Set Hyb 18">
+      <valve_pos valve_ID = "1" port_ID = "18"></valve_pos>
+    </valve_cmd>
+    <valve_cmd name = "Set Hyb 19">
+      <valve_pos valve_ID = "1" port_ID = "19"></valve_pos>
+    </valve_cmd>
+    
+		
+	    <valve_cmd name = "Set Readout">
+      <valve_pos valve_ID = "1" port_ID = "11"></valve_pos>
+    </valve_cmd>
+
+    <valve_cmd name = "Set Image">
+     <valve_pos valve_ID = "1" port_ID = "12"></valve_pos>
+    </valve_cmd>
+  
+    <valve_cmd name = "Set Wash">
+      <valve_pos valve_ID = "1" port_ID = "13"></valve_pos>
+    </valve_cmd>
+
+
+
+    <valve_cmd name = "Set forma">
+      <valve_pos valve_ID = "1" port_ID = "15"></valve_pos>
+    </valve_cmd>
+  
+  <valve_cmd name = "Set SSC">
+      <valve_pos valve_ID = "1" port_ID = "14"></valve_pos>
+    </valve_cmd>
+	
+
+
+  </valve_commands>
+<!-- speed 200 ~= 833 uL / 10 sec -->
+<!-- 1 uL corresponds to 1.2 pump position units -->
+<!-- speed 33 corresponds to 1 mL / min -->
+  <pump_commands>
+
+     <pump_cmd name = "Flow 0.5mL">
+       <pump_config position = "600" speed = "75"></pump_config>
+     </pump_cmd>
+     <pump_cmd name = "Flow 1mL">
+       <pump_config position = "1200" speed = "75"></pump_config>
+     </pump_cmd>
+     <pump_cmd name = "Flow 1.5mL">
+       <pump_config position = "1800" speed = "75"></pump_config>
+     </pump_cmd>
+
+     <pump_cmd name = "Flow 1.2mL">
+       <pump_config position = "1600" speed = "75"></pump_config>
+     </pump_cmd>
+
+     <pump_cmd name = "Flow 2mL">
+       <pump_config position = "2400" speed = "75"></pump_config>
+     </pump_cmd>
+     <pump_cmd name = "Flow 3mL">
+       <pump_config position = "3600" speed = "75"></pump_config>
+     </pump_cmd>
+     <pump_cmd name = "Flow 4mL">
+       <pump_config position = "4800" speed = "75"></pump_config>
+     </pump_cmd>
+     <pump_cmd name = "Flow 5mL">
+       <pump_config position = "6000" speed = "75"></pump_config>
+     </pump_cmd>
+
+     <pump_cmd name = "Flow 0.5mL fast">
+       <pump_config position = "600" speed = "150"></pump_config>
+     </pump_cmd>
+     <pump_cmd name = "Flow 1mL fast">
+       <pump_config position = "1200" speed = "150"></pump_config>
+     </pump_cmd>
+     <pump_cmd name = "Flow 1.5mL fast">
+       <pump_config position = "1800" speed = "150"></pump_config>
+     </pump_cmd>
+     <pump_cmd name = "Flow 2mL fast">
+       <pump_config position = "2400" speed = "150"></pump_config>
+     </pump_cmd>
+	 
+	      <pump_cmd name = "Flow 2mL slow">
+       <pump_config position = "2400" speed = "40"></pump_config>
+     </pump_cmd>
+	 
+     <pump_cmd name = "Flow 3mL fast">
+       <pump_config position = "3600" speed = "150"></pump_config>
+     </pump_cmd>
+     <pump_cmd name = "Flow 4mL fast">
+       <pump_config position = "4800" speed = "150"></pump_config>
+     </pump_cmd>
+     <pump_cmd name = "Flow 5mL fast">
+       <pump_config position = "6000" speed = "150"></pump_config>
+     </pump_cmd>
+
+  </pump_commands>
+
+  <kilroy_protocols>
+
+
+
+	
+    <protocol name = "Flow SSC">
+        <valve duration = "5">Set SSC</valve>
+        <pump duration = "200">Flow 2mL</pump>
+		<pump duration = "200">Flow 2mL</pump>
+		<pump duration = "200">Flow 2mL</pump>
+    </protocol>  
+
+ 
+  
+	   <protocol name = "Wash 1-15">
+	<valve duration = "5">Set Hyb 1</valve>
+	<pump duration = "100">Flow 3mL fast</pump>
+    <valve duration = "5">Set Hyb 2</valve>
+    <pump duration = "100">Flow 3mL fast</pump>
+    <valve duration = "5">Set Hyb 3</valve>
+    <pump duration = "100">Flow 3mL fast</pump>
+    <valve duration = "5">Set Hyb 4</valve>
+    <pump duration = "100">Flow 3mL fast</pump>
+    <valve duration = "5">Set Hyb 5</valve>
+    <pump duration = "100">Flow 3mL fast</pump>
+    <valve duration = "5">Set Hyb 6</valve>
+    <pump duration = "100">Flow 3mL fast</pump>
+    <valve duration = "5">Set Hyb 7</valve>
+    <pump duration = "100">Flow 3mL fast</pump>
+    <valve duration = "5">Set Hyb 8</valve>
+    <pump duration = "100">Flow 3mL fast</pump>
+    <valve duration = "5">Set Hyb 9</valve>
+    <pump duration = "100">Flow 3mL fast</pump>
+    <valve duration = "5">Set Hyb 10</valve>
+    <pump duration = "100">Flow 3mL fast</pump>
+    <valve duration = "5">Set Hyb 11</valve>
+    <pump duration = "120">Flow 4mL fast</pump>
+    <valve duration = "5">Set Hyb 12</valve>
+    <pump duration = "120">Flow 4mL fast</pump>
+	<valve duration = "5">Set Hyb 13</valve>
+    <pump duration = "100">Flow 3mL fast</pump>
+    <valve duration = "5">Set Hyb 14</valve>
+    <pump duration = "100">Flow 3mL fast</pump>
+    <valve duration = "5">Set Hyb 15</valve>
+    <pump duration = "100">Flow 3mL fast</pump>
+    </protocol>
+	   
+	   <protocol name = "Wash 1-10">
+	<valve duration = "5">Set Hyb 1</valve>
+    <pump duration = "100">Flow 3mL fast</pump>
+    <valve duration = "5">Set Hyb 2</valve>
+    <pump duration = "100">Flow 3mL fast</pump>
+    <valve duration = "5">Set Hyb 3</valve>
+    <pump duration = "100">Flow 3mL fast</pump>
+    <valve duration = "5">Set Hyb 4</valve>
+    <pump duration = "100">Flow 3mL fast</pump>
+    <valve duration = "5">Set Hyb 5</valve>
+    <pump duration = "100">Flow 3mL fast</pump>
+    <valve duration = "5">Set Hyb 6</valve>
+    <pump duration = "100">Flow 3mL fast</pump>
+    <valve duration = "5">Set Hyb 7</valve>
+    <pump duration = "100">Flow 3mL fast</pump>
+    <valve duration = "5">Set Hyb 8</valve>
+    <pump duration = "100">Flow 3mL fast</pump>
+    <valve duration = "5">Set Hyb 9</valve>
+    <pump duration = "100">Flow 3mL fast</pump>
+    <valve duration = "5">Set Hyb 10</valve>
+    <pump duration = "100">Flow 3mL fast</pump>
+
+	
+    </protocol>
+ 
+
+        <protocol name = "Flow Image Buffer">
+            
+            <valve duration = "5">Set Image</valve>
+			<pump duration = "150">Flow 3mL</pump>
+			<pump duration = "150">Flow 3mL</pump>
+			<pump duration = "150">Flow 3mL</pump>
+			<pump duration = "150">Flow 3mL</pump>
+			<pump duration = "150">Flow 3mL</pump>
+			<pump duration = "150">Flow 3mL</pump>
+
+
+         </protocol>
+
+
+        <protocol name = "Flow Image Buffer Slow">
+            
+            <valve duration = "5">Set Image</valve>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+
+
+         </protocol>
+
+
+        <protocol name = "Flow Image Buffer Extra 9mL">
+            
+            <valve duration = "5">Set Image</valve>
+			<pump duration = "150">Flow 3mL</pump>
+			<pump duration = "150">Flow 3mL</pump>
+			<pump duration = "150">Flow 3mL</pump>
+
+
+         </protocol>
+
+
+   </kilroy_protocols>
+</kilroy_configuration>
