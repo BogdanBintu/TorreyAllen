@@ -2,6 +2,7 @@
 
 import argparse
 import os
+from pathlib import PureWindowsPath
 import stat
 import subprocess
 import sys
@@ -11,6 +12,24 @@ import tempfile
 COPY_OPTIONS = ("/S", "/NOOFFLOAD", "/MT:32", "/TEE")
 QUIET_OPTIONS = ("/NJH", "/NJS", "/NFL", "/NDL", "/NC", "/NS", "/NP")
 RETRY_OPTIONS = ("/R:2", "/W:5")
+VERIFY_OPTIONS = ("/L", "/FP", "/TS", "/BYTES", "/NP")
+VERIFY_REPAIR_PASSES = 1
+
+
+def _is_unc_path(path):
+    drive = PureWindowsPath(path).drive.lower()
+    # Include extended UNC paths, but not extended local-drive/device paths.
+    return (drive.startswith("\\\\?\\unc\\") or
+            (drive.startswith("\\\\") and not drive.startswith(("\\\\?\\", "\\\\.\\"))))
+
+
+def _copy_options(source_path, target_path):
+    # SMB/NAS filesystems can round last-write times differently from the
+    # local NTFS drive. Use the same two-second timestamp comparison for
+    # the actual copy, any repair pass, and list-only verification.
+    if _is_unc_path(source_path) or _is_unc_path(target_path):
+        return (*COPY_OPTIONS, "/FFT")
+    return COPY_OPTIONS
 
 
 def _check_paths(source_path, target_path, delete_source):
@@ -44,6 +63,76 @@ def _delete_folder(source_path):
         os.rmdir(source_path)
 
 
+def _copy_folder(command):
+    result = subprocess.run(command)
+    # Bits 1 and 2 indicate copied files and destination extras. Bit 4 is a mismatch.
+    if not 0 <= result.returncode <= 3:
+        raise RuntimeError(f"Robocopy copy failed or found mismatches (exit code {result.returncode})")
+
+
+def _verify_folder(command):
+    # List-only mode reports entries which would still need copying. Capture
+    # their paths, classifications, timestamps, sizes and the summary, rather
+    # than discarding the only information explaining a verification failure.
+    # Each concurrent Dave transfer gets a different local log file.
+    with tempfile.NamedTemporaryFile(prefix="dave-robocopy-verify-", suffix=".log",
+                                     mode="wb", delete=False) as log:
+        try:
+            result = subprocess.run([*command, *VERIFY_OPTIONS],
+                                    stdout=log, stderr=subprocess.STDOUT)
+        except OSError as error:
+            raise RuntimeError(f"Could not run Robocopy verification: {error}. Log: {log.name}") from error
+    return result.returncode, log.name
+
+
+def _check_transfer_folders(source_path, target_path, source_info, target_info):
+    # Do not repair a replacement source or purge one after verification of
+    # a different directory. Also require the verified destination to remain
+    # present and to be the directory that received the copy.
+    if not os.path.samestat(source_info, os.stat(source_path)):
+        raise RuntimeError("Source folder was replaced during the transfer")
+    if not os.path.isdir(target_path) or not os.path.samestat(target_info, os.stat(target_path)):
+        raise RuntimeError("Destination folder disappeared or was replaced during the transfer")
+    _check_paths(source_path, target_path, True)
+    if os.path.samefile(source_path, target_path):
+        raise ValueError("Source and destination refer to the same folder")
+
+
+def _verify_and_repair(command, source_path, target_path, source_info, target_info):
+    for attempt in range(VERIFY_REPAIR_PASSES + 1):
+        _check_transfer_folders(source_path, target_path, source_info, target_info)
+        print(f"Dave: verifying transfer of {source_path}", flush=True)
+        code, log_path = _verify_folder(command)
+
+        # Verification must not have selected any files for copying and
+        # must not report mismatches/errors. Extras at the destination are
+        # allowed, as before; we never purge the destination.
+        if code in (0, 2):
+            try:
+                _check_transfer_folders(source_path, target_path, source_info, target_info)
+            except (OSError, RuntimeError, ValueError) as error:
+                raise RuntimeError(f"{error}. Verification log: {log_path}") from error
+            try:
+                os.unlink(log_path)
+            except OSError as error:
+                print(f"Dave: could not remove verification log {log_path}: {error}", flush=True)
+            return
+
+        if code in (1, 3) and attempt < VERIFY_REPAIR_PASSES:
+            # The copy pass itself succeeded, but some files still appear
+            # different. Try one bounded, incremental copy and re-verify.
+            # Never repeat indefinitely or accept a nonzero copy-needed bit
+            # as successful verification.
+            print(f"Dave: Robocopy verification indicates entries still need copying "
+                  f"(exit code {code}). Log: {log_path}. Retrying incremental copy.",
+                  flush=True)
+            _check_transfer_folders(source_path, target_path, source_info, target_info)
+            _copy_folder(command)
+        else:
+            raise RuntimeError(f"Robocopy verification failed (exit code {code}). "
+                               f"Source retained. Verification log: {log_path}")
+
+
 def sync(source_path, target_path, delete_source, force=False):
     """Copy a folder and optionally delete it after verifying the transfer.
 
@@ -60,20 +149,19 @@ def sync(source_path, target_path, delete_source, force=False):
     os.makedirs(target_path, exist_ok=True)
     if os.path.samefile(source_path, target_path):
         raise ValueError("Source and destination refer to the same folder")
+    target_info = os.stat(target_path)
 
-    command = ["robocopy", source_path, target_path, *COPY_OPTIONS, *RETRY_OPTIONS]
-    result = subprocess.run(command)
-    # Bits 1 and 2 indicate copied files and destination extras. Bit 4 is a mismatch.
-    if not 0 <= result.returncode <= 3:
-        raise RuntimeError(f"Robocopy copy failed or found mismatches (exit code {result.returncode})")
+    copy_options = _copy_options(source_path, target_path)
+    if "/FFT" in copy_options:
+        print("Dave: using two-second timestamp comparison (/FFT) for UNC transfer.", flush=True)
+    command = ["robocopy", source_path, target_path, *copy_options, *RETRY_OPTIONS]
+    _copy_folder(command)
 
     if delete_source:
         # Recheck metadata before purging in case any files changed during the copy.
-        result = subprocess.run([*command, "/L", *QUIET_OPTIONS], stdout=subprocess.DEVNULL)
-        if result.returncode not in (0, 2) or not os.path.isdir(target_path):
-            raise RuntimeError(f"Robocopy verification failed (exit code {result.returncode})")
-        if not os.path.samestat(source_info, os.stat(source_path)):
-            raise RuntimeError("Source folder was replaced during the transfer")
+        _verify_and_repair(command, source_path, target_path, source_info, target_info)
+        print(f"Dave: verification passed for {source_path}. Deleting source folder.", flush=True)
+        _check_transfer_folders(source_path, target_path, source_info, target_info)
         _delete_folder(source_path)
 
 

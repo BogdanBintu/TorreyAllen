@@ -1,7 +1,8 @@
 """Set napari's reader preferences so drag-and-drop never asks which reader:
 
-* folders named XXX_cN.zarr  -> napari-zarr-channels (opens the whole set)
-* every other folder         -> napari's built-in reader (same as before)
+* any XXX.zarr folder -> napari-zarr-channels: opens XXX_cN.zarr channel sets
+                         and old-format XXX.zarr; hands other .zarr to napari
+* every other folder   -> napari's built-in reader (same as before)
 
 napari adds a trailing slash to folder paths before matching. The leading
 "*?/" makes napari treat the channel patterns as more specific than "*/".
@@ -9,7 +10,7 @@ Existing preferences you set yourself for other patterns are kept.
 """
 from napari.settings import get_settings
 
-CHANNEL_PATTERNS = ["*?/*_c[0-9].zarr/", "*?/*_c[0-9][0-9].zarr/"]
+CHANNEL_PATTERNS = ["*?/*_c[0-9].zarr/", "*?/*_c[0-9][0-9].zarr/", "*?/*.zarr/"]
 
 settings = get_settings()
 prefs = dict(settings.plugins.extension2reader)

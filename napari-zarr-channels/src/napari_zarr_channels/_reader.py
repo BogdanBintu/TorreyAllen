@@ -4,6 +4,10 @@ napari reader for channel sets saved as  XXX_c1.zarr, XXX_c2.zarr, ...
 Drop (or File > Open) any one of them and every sibling XXX_cN.zarr in the
 same folder is opened too, each as its own layer named XXX_cN.
 
+Also reads the older format (XXX.zarr + XXX.xml with interleaved channels,
+see _old_format.py): its channels open as layers XXX_c1, XXX_c2, ...
+Other .zarr folders are passed on to napari's built-in reader.
+
 Each channel is processed like read_im_():
   * undo the square-root encoding:  float32(value) ** 2
   * reorder channels with REORDER_COLORS
@@ -18,6 +22,8 @@ import re
 from pathlib import Path
 
 import numpy as np
+
+from ._old_format import parse_old, read_old_channels
 
 # ---- processing settings (same meaning as in read_im_) ----------------------
 # Order in which channels are stacked. np.argsort([0, 1, 2, 3]) = no change.
@@ -86,12 +92,32 @@ def _process(data, flips):
     return data
 
 
+def _item(p):
+    """('new', folder, prefix, None) / ('old', folder, prefix, xml) / None."""
+    parsed = _parse(p)
+    if parsed is not None:
+        return ("new", parsed[0], parsed[1], None)
+    old = parse_old(p)
+    if old is not None:
+        return ("old", *old)
+    return None
+
+
 def get_reader(path):
-    """npe2 reader hook: claim only folders named XXX_cN.zarr."""
+    """npe2 reader hook: XXX_cN.zarr sets and old-format XXX.zarr / XXX.xml."""
     paths = path if isinstance(path, list) else [path]
-    if paths and all(_parse(p) is not None for p in paths):
+    if paths and all(_item(p) is not None for p in paths):
         return read_channel_set
-    return None  # let napari's other readers handle it
+    # Any other .zarr folder: hand it to napari's built-in reader, so making
+    # this plugin the preferred .zarr reader changes nothing for those.
+    if paths and all(os.fspath(p).rstrip("/\\").lower().endswith(".zarr") for p in paths):
+        try:
+            from napari_builtins.io import napari_get_reader
+
+            return napari_get_reader(path)
+        except Exception:
+            return None
+    return None
 
 
 def _norm(path) -> str:
@@ -109,7 +135,8 @@ def _layers_already_open() -> tuple[set[str], set[str]]:
         names = {layer.name for layer in viewer.layers}
         sources = set()
         for layer in viewer.layers:
-            src = layer.metadata.get("source") if layer.metadata else None
+            md = layer.metadata or {}
+            src = md.get("source_key") or md.get("source")
             if src:
                 sources.add(_norm(src))
         return names, sources
@@ -172,26 +199,54 @@ def _read_set(folder: Path, prefix: str, taken_names: set[str], open_sources: se
     return layers
 
 
+def _read_old(folder: Path, prefix: str, xml: Path, taken_names: set[str], open_sources: set[str]):
+    chans, source = read_old_channels(folder, prefix, xml)
+    stage_xy = _stage_position(folder, prefix)
+    keys = [f"{source}#c{k + 1}" for k in range(len(chans))]
+    todo = [k for k in range(len(chans)) if _norm(keys[k]) not in open_sources]
+    suffix = _unique_suffix([f"{prefix}_c{k + 1}" for k in todo], taken_names)
+
+    layers = []
+    for k in todo:
+        layers.append((chans[k], {
+            "name": f"{prefix}_c{k + 1}{suffix}",
+            "colormap": COLORMAPS[k] if k < len(COLORMAPS) else "gray",
+            "blending": BLENDING,
+            "metadata": {
+                "source": str(source),
+                "source_key": keys[k],
+                "format": "old",
+                "xml": str(xml),
+                "stage_xy": stage_xy,
+            },
+        }, "image"))
+    return layers
+
+
 def read_channel_set(path):
     paths = path if isinstance(path, list) else [path]
 
     # Every set touched by the dropped path(s), in drop order.
-    sets: list[tuple[Path, str]] = []
+    sets: list[tuple] = []
     for p in paths:
-        folder, prefix, _ = _parse(p)
-        if (folder, prefix) not in sets:
-            sets.append((folder, prefix))
+        item = _item(p)
+        if item[:3] not in [s[:3] for s in sets]:
+            sets.append(item)
 
     # Dropping several channels of one set makes napari call this once per
     # path; skip channels whose folder an earlier call already opened.
     taken_names, open_sources = _layers_already_open()
 
     layers = []
-    for folder, prefix in sets:
-        new = _read_set(folder, prefix, taken_names, open_sources)
+    for kind, folder, prefix, xml in sets:
+        if kind == "new":
+            new = _read_set(folder, prefix, taken_names, open_sources)
+        else:
+            new = _read_old(folder, prefix, xml, taken_names, open_sources)
         for _, meta, _ in new:
             taken_names.add(meta["name"])
-            open_sources.add(_norm(meta["metadata"]["source"]))
+            md = meta["metadata"]
+            open_sources.add(_norm(md.get("source_key") or md["source"]))
         layers.extend(new)
 
     if not layers:

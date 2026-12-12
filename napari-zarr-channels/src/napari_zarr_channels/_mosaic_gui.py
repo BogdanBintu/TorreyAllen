@@ -71,14 +71,15 @@ class MosaicDialog(QDialog):
 
         form = QFormLayout()
         self.resc = QSpinBox(); self.resc.setRange(1, 64); self.resc.setValue(d["resc"])
-        self.icol = QSpinBox(); self.icol.setRange(0, 3); self.icol.setValue(d["icol"])
+        self.icol = QSpinBox(); self.icol.setRange(0, 9); self.icol.setValue(d["icol"])
         self.icol_hint = QLabel()
         self.icol.valueChanged.connect(self._update_hint); self._update_hint()
         icol_row = QHBoxLayout(); icol_row.addWidget(self.icol); icol_row.addWidget(self.icol_hint); icol_row.addStretch()
         self.frame = QLineEdit(str(d["frame"])); self.frame.setPlaceholderText("frame index, or 'all' for max projection")
         self.force = QCheckBox(); self.force.setChecked(d["force"])
         self.nmax = QLineEdit("" if d["nmax"] is None else str(d["nmax"])); self.nmax.setPlaceholderText("blank = all tiles")
-        self.pad = QSpinBox(); self.pad.setRange(0, 5000); self.pad.setValue(d["pad"] or 0); self.pad.setSpecialValueText("None")
+        self.pad = QSpinBox(); self.pad.setRange(-1, 5000); self.pad.setValue(-1 if d["pad"] is None else d["pad"])
+        self.pad.setSpecialValueText("-1 (auto, from overlap)")
         self.save_tiff = QCheckBox(); self.save_tiff.setChecked(d["save_tiff"])
         self.um_per_pix = QDoubleSpinBox(); self.um_per_pix.setDecimals(7); self.um_per_pix.setRange(1e-4, 100)
         self.um_per_pix.setSingleStep(0.001); self.um_per_pix.setValue(d["um_per_pix"])
@@ -89,7 +90,7 @@ class MosaicDialog(QDialog):
         form.addRow("frame", self.frame)
         form.addRow("force (recompute)", self.force)
         form.addRow("nmax", self.nmax)
-        form.addRow("pad (pixels cropped per side)", self.pad)
+        form.addRow("pad (pixels cropped per side; 0 = none)", self.pad)
         form.addRow("save_tiff", self.save_tiff)
         form.addRow("um_per_pix (full resolution)", self.um_per_pix)
         form.addRow("Show mosaic in napari", self.show_layer)
@@ -105,7 +106,8 @@ class MosaicDialog(QDialog):
         self.params = None
 
     def _update_hint(self):
-        self.icol_hint.setText(f"→ uses *_c{self.icol.value() + 1}.zarr")
+        n = self.icol.value() + 1
+        self.icol_hint.setText(f"→ *_c{n}.zarr  (old format: channel {n} as read_im returns it)")
 
     def _folders(self):
         return [self.folder_list.item(i).text() for i in range(self.folder_list.count())]
@@ -145,7 +147,7 @@ class MosaicDialog(QDialog):
             frame=frame,
             force=self.force.isChecked(),
             nmax=nmax,
-            pad=self.pad.value() or None,
+            pad=self.pad.value() or None,  # -1 = auto
             save_tiff=self.save_tiff.isChecked(),
             um_per_pix=self.um_per_pix.value(),
         )
@@ -212,7 +214,9 @@ def make_mosaic(viewer):
         if result["skipped"]:
             show_info(f"Mosaic already exists (force is off), loaded it: {result['fl_save']}")
         else:
-            show_info("Mosaic done. Saved:\n" + "\n".join(result["saved"]))
+            crop = result.get("pad_used")
+            crop_txt = f" Cropped {crop[0]} x {crop[1]} px per side." if crop else ""
+            show_info(f"Mosaic done.{crop_txt} Saved:\n" + "\n".join(result["saved"]))
         if show:
             _add_result_layers(viewer, result, params)
 

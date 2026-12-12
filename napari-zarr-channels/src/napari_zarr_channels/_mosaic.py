@@ -8,6 +8,9 @@ Changes from the notebook version (behaviour is otherwise the same):
   * a progress callback replaces tqdm
   * fixed: `imc_c` typo (the median fallback for >25 tiles never applied),
     a clear error when a tile's .xml is missing, folder globbing via os.path
+  * also builds mosaics from old-format folders (XXX.xml + XXX.zarr, channels
+    interleaved): icol picks the channel as read_im() returns them, and the
+    flips come from the camera settings in each tile's .xml
 """
 from __future__ import annotations
 
@@ -23,7 +26,7 @@ DEFAULTS = dict(
     frame=20,
     force=True,
     nmax=None,
-    pad=50,
+    pad=-1,  # -1 = crop automatically from the overlap with neighbouring tiles
     save_tiff=False,
     um_per_pix=0.1083333,
 )
@@ -101,11 +104,90 @@ def compose_mosaic(ims, xs_um, ys_um, ims_c=None, um_per_pix=0.108333, rot=0, re
     return im_big
 
 
+def _is_old_xml(xml_file):
+    try:
+        with open(xml_file, "r", errors="ignore") as f:
+            return "<z_offsets" in f.read()
+    except OSError:
+        return False
+
+
+def _median_step(a, b, size_a, size_b):
+    """Median distance from each tile to its nearest neighbour along axis a
+    (neighbours = tiles in the same row, i.e. |db| < half a tile)."""
+    steps = []
+    for i in range(len(a)):
+        da_ = a - a[i]
+        same_row = (np.abs(b - b[i]) < size_b / 2) & (da_ > size_a * 0.05)
+        if same_row.any():
+            steps.append(da_[same_row].min())
+    return float(np.median(steps)) if steps else None
+
+
+def auto_pad(xs_um, ys_um, tile_shape, um_per_pix, rot=0):
+    """Pixels to crop per side, (along axis -2, along axis -1), so that
+    neighbouring tiles just meet: half of the measured overlap.
+    Positions are converted exactly as compose_mosaic does."""
+    sx, sy = tile_shape[-2], tile_shape[-1]
+    theta = -np.deg2rad(rot)
+    xs_um, ys_um = np.asarray(xs_um, float), np.asarray(ys_um, float)
+    xs = (xs_um * np.cos(theta) - ys_um * np.sin(theta)) / um_per_pix
+    ys = (ys_um * np.cos(theta) + xs_um * np.sin(theta)) / um_per_pix
+    step_x = _median_step(xs, ys, sx, sy)
+    step_y = _median_step(ys, xs, sy, sx)
+    pads = []
+    for size, step in ((sx, step_x), (sy, step_y)):
+        overlap = size - step if step is not None else None
+        pads.append(int(np.clip(np.floor(overlap / 2), 0, (size - 1) // 2)) if overlap and overlap > 0 else 0)
+    # An axis with no neighbours (a single row/column) borrows the other axis' crop.
+    if step_x is None and step_y is not None:
+        pads[0] = pads[1]
+    if step_y is None and step_x is not None:
+        pads[1] = pads[0]
+    return tuple(pads)
+
+
 def list_tiles(data_flds, icol):
+    """New format: XXX_c{icol+1}.zarr. A folder with no XXX_cN.zarr at all is
+    treated as old format: one tile per XXX.xml that has <z_offsets>."""
     fls = []
     for data_fld in data_flds:
-        fls.extend(glob.glob(os.path.join(data_fld, f"*_c{icol + 1}.zarr")))
+        new = glob.glob(os.path.join(data_fld, f"*_c{icol + 1}.zarr"))
+        if new or glob.glob(os.path.join(data_fld, "*_c[0-9]*.zarr")):
+            fls.extend(new)
+        else:
+            fls.extend(x for x in glob.glob(os.path.join(data_fld, "*.xml")) if _is_old_xml(x))
     return list(np.sort(fls))
+
+
+def _xml_flips(txt):
+    """[flip_horizontal, flip_vertical, transpose] of the first camera in the xml."""
+    vals = []
+    for tag in ("flip_horizontal", "flip_vertical", "transpose"):
+        part = txt.split(f'<{tag} type="boolean">')
+        if len(part) < 2:
+            return None
+        vals.append(part[1].split("</")[0].strip().lower() == "true")
+    return vals
+
+
+def read_tile(fl, icol):
+    """(lazy z-stack, x_um, y_um, [fh, fv, ts]) for one tile of either format."""
+    if not fl.lower().endswith(".xml"):
+        im, x, y = read_im(fl)
+        return im, x, y, FH_FV_TS[icol] if icol < len(FH_FV_TS) else [False, False, False]
+    from pathlib import Path
+
+    from ._old_format import read_old_channels
+
+    xml = Path(fl)
+    chans, _ = read_old_channels(xml.parent, xml.name.split(".")[0], xml)
+    if icol >= len(chans):
+        raise ValueError(f"{xml.name} has {len(chans)} channels; icol={icol} is out of range.")
+    txt = xml.read_text(errors="ignore")
+    tag = '<stage_position type="custom">'
+    x, y = (float(v) for v in txt.split(tag)[-1].split("</")[0].split(","))
+    return chans[icol], x, y, _xml_flips(txt) or FH_FV_TS[0]
 
 
 def _fov_label(fl_):
@@ -172,10 +254,9 @@ def iter_mosaic_image_T(
     if not os.path.exists(save_fld):
         os.makedirs(save_fld)
     fl_save = save_fld + os.sep + os.path.basename(data_flds[0]) + "_col" + str(icol) + ".tiff"
-    fh, fv, ts = FH_FV_TS[icol]
 
     result = dict(fl_save=fl_save, mosaic=None, xs=None, ys=None, files=[], labels=[],
-                  vmin=None, vmax=None, saved=[], skipped=False)
+                  vmin=None, vmax=None, saved=[], skipped=False, pad_used=None)
 
     if os.path.exists(fl_save) and not force:
         import tifffile
@@ -187,12 +268,14 @@ def iter_mosaic_image_T(
     if nmax is not None:
         fls_ = fls_[:nmax]
     if not fls_:
-        raise FileNotFoundError(f"No *_c{icol + 1}.zarr tiles found in: " + "; ".join(data_flds))
+        raise FileNotFoundError(
+            f"No tiles found (neither *_c{icol + 1}.zarr nor old-format .xml/.zarr) in: " + "; ".join(data_flds)
+        )
 
     ims, xs_um, ys_um = [], [], []
     for i, fl in enumerate(fls_):
         yield i, len(fls_), os.path.basename(fl)
-        im, x, y = read_im(fl)
+        im, x, y, (fh, fv, ts) = read_tile(fl, icol)
         if str(frame).lower() == "all":
             im2 = np.array(np.max(im[:, ::resc, ::resc], axis=0), dtype=np.float32)
         else:
@@ -205,10 +288,14 @@ def iter_mosaic_image_T(
         ys_um.append(y)
     yield len(fls_), len(fls_), "composing mosaic"
 
-    if pad is not None:
-        ims_ = [im[::1, ::1][pad:-pad, pad:-pad] for im in ims]
+    if pad is not None and pad < 0:
+        pad_x, pad_y = auto_pad(xs_um, ys_um, ims[0].shape, um_per_pix * resc)
+    elif pad:
+        pad_x = pad_y = int(pad)
     else:
-        ims_ = [im[::1, ::1] for im in ims]
+        pad_x = pad_y = 0
+    result["pad_used"] = (pad_x, pad_y)
+    ims_ = [im[..., pad_x : im.shape[-2] - pad_x, pad_y : im.shape[-1] - pad_y] for im in ims]
     im_big, xs, ys = compose_mosaic(ims_, xs_um, ys_um, ims_c=None, um_per_pix=um_per_pix * resc,
                                     rot=0, return_coords=True)
 
@@ -228,6 +315,9 @@ def iter_mosaic_image_T(
 def get_mosaic_image_T(data_flds, resc=4, icol=1, frame=20, force=False, nmax=None, pad=None,
                        save_tiff=False, um_per_pix=0.1083333, progress=None):
     """Build the mosaic for channel icol (0 = _c1) across data_flds.
+
+    pad: pixels cropped from each tile side (after resc); None/0 = no crop;
+    -1 = crop automatically from the overlap with neighbouring tiles.
 
     progress(i, n, message) is called as tiles are read, if given.
     Returns a dict; if the tiff exists and force=False it is loaded instead.
