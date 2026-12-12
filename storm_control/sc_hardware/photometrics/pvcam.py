@@ -125,6 +125,34 @@ class PVCAMCamera(object):
               "pl_cam_register_callback_ex3")
         self.setParameter("param_readout_port", 2)### This is corresponding to the dynamic range mode - 16bit
         
+    def triggerFirstSetupMode(self):
+        """Use the extended trigger mode to select First Row Expose Out."""
+        exposure_param = "param_exposure_mode"
+        output_param = "param_expose_out_mode"
+        # Legacy cameras may expose only the old trigger-first mode. Keep
+        # their existing behavior, but make clear that First Row was not set.
+        if self.hasParameter(exposure_param):
+            exposure_modes = {
+                self.getParameterEnum(exposure_param, i)[0]
+                for i in range(self.getParameterCount(exposure_param))
+            }
+            if pvc.EXT_TRIG_TRIG_FIRST in exposure_modes:
+                if not self.hasParameter(output_param):
+                    raise PVCAMException("Extended trigger-first has no Expose Out selection")
+                output_modes = {
+                    self.getParameterEnum(output_param, i)[0]
+                    for i in range(self.getParameterCount(output_param))
+                }
+                if pvc.EXPOSE_OUT_FIRST_ROW not in output_modes:
+                    raise PVCAMException("The camera does not support First Row Expose Out")
+                # PARAM_EXPOSE_OUT_MODE is not written via pl_set_param.
+                return pvc.EXT_TRIG_TRIG_FIRST | pvc.EXPOSE_OUT_FIRST_ROW
+
+        print("WARNING: {} does not advertise extended trigger-first; using legacy "
+              "TRIGGER_FIRST_MODE. First Row was not selected; verify frame rate."
+              .format(self.camera_name))
+        return pvc.TRIGGER_FIRST_MODE
+
     def captureSetup(self, x_start, x_end, x_bin, y_start, y_end, y_bin, exposure_time):
         """
         Configure for image capture (circular buffer).
@@ -162,14 +190,24 @@ class PVCAMCamera(object):
             self.buffer_len = int(size/self.frame_bytes)
         else:
             print("The camera is in slave mode. :(")
+            exp_mode = self.triggerFirstSetupMode()
             check(pvcam.pl_exp_setup_seq(self.hcam,
                                          pvc.uns16(self.exp_len),
                                           pvc.uns16(1),
                                           ctypes.byref(region),
-                                          pvc.int16(pvc.TRIGGER_FIRST_MODE),#STROBED_MODE,BULB_MODE,TRIGGER_FIRST_MODE,VARIABLE_TIMED_MODE
+                                          pvc.int16(exp_mode),
                                           pvc.uns32(exposure_time),
                                           ctypes.byref(frame_size)),
-                  "pl_exp_setup_cont")
+                  "pl_exp_setup_seq")
+            if exp_mode == (pvc.EXT_TRIG_TRIG_FIRST | pvc.EXPOSE_OUT_FIRST_ROW):
+                trigger = self.getParameterCurrent("param_exposure_mode")
+                output = self.getParameterCurrent("param_expose_out_mode")
+                if (trigger not in (pvc.EXT_TRIG_TRIG_FIRST, pvc.TRIGGER_FIRST_MODE) or
+                        output != pvc.EXPOSE_OUT_FIRST_ROW):
+                    raise PVCAMException("First Row trigger-first setup readback mismatch: "
+                                         "input mode {}, output mode {}".format(trigger, output))
+                print("{}: trigger-first, First Row Expose Out (input {}, output {})".format(
+                    self.camera_name, trigger, output))
             # Store frame size in bytes.
             #
             self.frame_bytes = int(frame_size.value/self.exp_len)

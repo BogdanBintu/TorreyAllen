@@ -147,13 +147,11 @@ FLASH_MODE = 4
 VARIABLE_TIMED_MODE = 5
 INT_STROBE_MODE = 6
 MAX_EXPOSE_MODE = 7
-Extended = 8
-camera = 9
-The = 10
-definition = 11
-EXT_TRIG_INTERNAL = 12
-EXT_TRIG_TRIG_FIRST = 13
-EXT_TRIG_EDGE_RISING = 14
+# Extended exposure modes from the Photometrics PVCAM SDK pvcam.h.
+# The high byte selects the input trigger; the low byte selects Expose Out.
+EXT_TRIG_INTERNAL = (7 + 0) << 8
+EXT_TRIG_TRIG_FIRST = (7 + 1) << 8
+EXT_TRIG_EDGE_RISING = (7 + 2) << 8
 EXPOSE_OUT_FIRST_ROW = 0
 EXPOSE_OUT_ALL_ROWS = 1
 EXPOSE_OUT_ANY_ROW = 2
