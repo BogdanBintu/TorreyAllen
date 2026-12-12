@@ -16,7 +16,8 @@ class Frame(object):
     and it's meta-information.
     """
 
-    def __init__(self, np_data, frame_number, image_x, image_y, which_camera):
+    def __init__(self, np_data, frame_number, image_x, image_y, which_camera,
+                 data_is_stable=False):
         """
         Create a camera frame object.
         FIXME: Are we consistent in the use of master vs. camera1?
@@ -25,11 +26,17 @@ class Frame(object):
         frame_number - The frame number of this frame.
         image_x - The size of the frame in pixels in x.
         image_y - The size of the frame in pixels in y.
+         data_is_stable - Opt-in producer guarantee that the NumPy data keeps
+                          its allocation alive and will not be reused or
+                          changed after emission. Consumers must treat frame
+                          data as read-only. Unknown/borrowed buffers default
+                          to False and must be copied for asynchronous use.
         """
 
         self.image_x = image_x
         self.image_y = image_y
         self.np_data = np_data
+        self.data_is_stable = bool(data_is_stable)
         self.frame_number = frame_number
         self.which_camera = which_camera
 

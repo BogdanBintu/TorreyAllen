@@ -64,9 +64,18 @@ what actually blocks the next step.
 The detailed log includes every HAL message handler and hardware worker,
 mutex waits, TCP actions, focus polls and moves, ASI serial commands,
 camera SDK start/stop, illumination HTTP calls, writer creation, Zarr batch
-appends, slow per-frame queue/encoding operations (at least 5 ms), and writer
-join/close. It intentionally does not instrument every trivial Python helper
+appends, per-frame enqueue durations, slow queue/encoding operations (at least
+5 ms), and writer join/close. It intentionally does not instrument every trivial Python helper
 or every IR frame fitting function, which would distort acquisition timing.
+
+For square-root-encoded `.comp.zarr` movies, `Zarr frame enqueue` measures the
+HAL thread's validation, any necessary snapshot/copy and queue submission.
+`shared_buffer=true` denotes retention of a stable camera-owned array without
+another pixel copy. `Zarr frame encoding` now runs on the `zarr-writer` threads,
+alongside `Zarr batch append`. The encoder queue holds eight raw uint16 frames
+instead of sixteen encoded uint8 frames, preserving the maximum queued pixel
+memory. Check the queue-backpressure and writer-join timings too: moving work
+off the HAL thread does not make it disappear.
 
 ## Turn profiling off
 

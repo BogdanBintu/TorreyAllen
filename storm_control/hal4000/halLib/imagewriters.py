@@ -224,7 +224,7 @@ SQRT_LUT = np.clip(
 def uint16_to_sqrt_uint8(raw, lut):
     """Convert a flat uint16 array into a newly allocated flat uint8 array.
 
-    The HAL saveFrame method below validates dtype and flattens the input.
+    The writer thread receives validated uint16 data and flattens the input.
     Pass SQRT_LUT as lut. Conversion does not modify the camera buffer.
     """
     output = np.empty(raw.size, dtype=np.uint8)
@@ -241,6 +241,10 @@ class ZarrStreamer:
     Defaults retain one frame per chunk and append up to eight frames at once.
     A partial batch is written after 0.1 s without another frame, or on close.
 
+    With sqrt_encode=True the queue contains raw uint16 frames. This worker
+    converts them to the same square-root-encoded uint8 output before batching.
+    Without that option, the input and output dtypes are the same as before.
+
     add_frame / close must be called serially by one producer, as in HAL.
     When the queue is full, add_frame waits for the writer to catch up.
     """
@@ -248,7 +252,7 @@ class ZarrStreamer:
     @acquisitionTiming.timed("Zarr streamer creation",
                              fields=lambda self, filename, *args, **kwargs: dict(filename=filename))
     def __init__(self, filename, shape_xy, chunk_size=1, dtype="uint8",
-                 batch_size=8, queue_size=16):
+                 batch_size=8, queue_size=16, *, sqrt_encode=False):
         self.filename = filename
         self.shape_xy = tuple(int(size) for size in shape_xy)
         if len(self.shape_xy) != 2 or min(self.shape_xy) <= 0:
@@ -257,6 +261,10 @@ class ZarrStreamer:
             raise ValueError("chunk_size, batch_size, and queue_size must be >= 1")
 
         self.dtype = np.dtype(dtype)
+        self.sqrt_encode = sqrt_encode
+        if self.sqrt_encode and self.dtype != np.dtype(np.uint8):
+            raise ValueError("Square-root encoding requires uint8 output")
+        self.input_dtype = np.dtype(np.uint16) if self.sqrt_encode else self.dtype
         self.batch_size = batch_size
         self.queue = Queue(maxsize=queue_size)
         self._error = None
@@ -300,16 +308,21 @@ class ZarrStreamer:
     def add_frame(self, frame, *, copy=True):
         """Queue a frame, copying by default to protect reused camera buffers.
 
-        With copy=False the caller transfers ownership and must not modify
-        the queued image. saveFrame uses this for its fresh lookup output.
+        With copy=False the caller guarantees that the queued array owns or
+        retains its storage and is not modified or reused. The queue keeps a
+        reference to that array until the worker finishes reading it.
         """
         if self._closed:
             raise RuntimeError("Cannot add frames after closing the streamer")
         self._raise_if_failed()
+        if self.sqrt_encode:
+            frame = np.asarray(frame)
+            if frame.dtype != self.input_dtype:
+                raise TypeError(f"Expected uint16 camera data, got {frame.dtype}")
         if copy:
-            image = np.array(frame, dtype=self.dtype, order="C", copy=True)
+            image = np.array(frame, dtype=self.input_dtype, order="C", copy=True)
         else:
-            image = np.asarray(frame, dtype=self.dtype, order="C")
+            image = np.asarray(frame, dtype=self.input_dtype, order="C")
         if image.shape != self.shape_xy:
             raise ValueError(
                 f"Expected frame shape {self.shape_xy}, got {image.shape}"
@@ -338,6 +351,14 @@ class ZarrStreamer:
                         self._flush_buffer(buffer)
                     return
 
+                if self.sqrt_encode:
+                    # Numba's nogil lookup runs here, not on the Qt/HAL GUI
+                    # thread. Replacing the raw reference frees it before
+                    # batching the smaller encoded frames.
+                    started = acquisitionTiming.mark()
+                    frame = uint16_to_sqrt_uint8(frame.reshape(-1), SQRT_LUT).reshape(self.shape_xy)
+                    acquisitionTiming.duration_if_slow("Zarr frame encoding", started,
+                                                       filename=self.filename)
                 buffer.append(frame)
                 if len(buffer) >= self.batch_size:
                     self._flush_buffer(buffer)
@@ -362,7 +383,7 @@ class ZarrStreamer:
 
 
 class ZarrFastFile(BaseFileWriter):
-    """Threaded Zarr 3 writer with Numba lookup conversion in saveFrame."""
+    """Threaded Zarr 3 writer; conversion and storage run in the writer."""
 
     def __init__(self, **kwds):
         # The first call compiles (or loads the disk cache). Do this before
@@ -381,7 +402,10 @@ class ZarrFastFile(BaseFileWriter):
             (self.h, self.w),
             chunk_size=1,
             batch_size=8,
-            queue_size=16,
+            # uint16 inputs occupy twice the bytes of uint8 outputs. Keep
+            # the same maximum queued pixel memory as 16 encoded frames.
+            queue_size=8,
+            sqrt_encode=True,
         )
         try:
             self.streamer.store.attrs.update({
@@ -394,6 +418,7 @@ class ZarrFastFile(BaseFileWriter):
             raise
 
     def saveFrame(self, frame):
+        started = acquisitionTiming.mark()
         raw = np.asarray(frame.getData())
         if raw.dtype != np.uint16:
             raise TypeError(f"Expected uint16 camera data, got {raw.dtype}")
@@ -402,13 +427,20 @@ class ZarrFastFile(BaseFileWriter):
                 f"Expected {self.h * self.w} pixels, got {raw.size}"
             )
 
-        # Usually zero-copy for the contiguous buffers returned by HAL.
-        raw = np.ascontiguousarray(raw).reshape(-1)
-        started = acquisitionTiming.mark()
-        image = uint16_to_sqrt_uint8(raw, SQRT_LUT).reshape(self.h, self.w)
-        acquisitionTiming.duration_if_slow("Zarr frame encoding", started, filename=self.filename)
-        # Lookup returns a fresh array; the queue can take ownership directly.
-        self.streamer.add_frame(image, copy=False)
+        # Photometrics capture has already copied the hardware buffer into
+        # an independent NumPy array. Retain it directly when the producer
+        # explicitly guarantees its lifetime and stability. Other sources
+        # (including reused buffers) get a snapshot before saveFrame returns.
+        shared_buffer = bool(getattr(frame, "data_is_stable", False)) and raw.flags.c_contiguous
+        if not raw.flags.c_contiguous:
+            # This creates a new owned array, so no additional copy is needed.
+            raw = np.ascontiguousarray(raw)
+            copy_frame = False
+        else:
+            copy_frame = not shared_buffer
+        self.streamer.add_frame(raw.reshape(self.h, self.w), copy=copy_frame)
+        acquisitionTiming.duration("Zarr frame enqueue", started, filename=self.filename,
+                                   shared_buffer=shared_buffer)
         super().saveFrame()
 
     def closeWriter(self):

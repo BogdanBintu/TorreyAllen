@@ -199,6 +199,10 @@ class PVCAMCamera(object):
 
             pv_data = PVCAMFrameData(self.frame_bytes)
             pv_data.copyData(data_ptr)
+            # Each captured frame has a new NumPy allocation independent of
+            # the PVCAM ring buffer. We never write into it again. Allow HAL
+            # asynchronous consumers to retain this array without a second copy.
+            pv_data.data_is_stable = True
             frames.append(pv_data)
             
             check(pvcam.pl_exp_unlock_oldest_frame(self.hcam),

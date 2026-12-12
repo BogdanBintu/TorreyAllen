@@ -414,7 +414,8 @@ class HWCameraControl(CameraControl):
                                          self.frame_number,
                                          frame_size[0],
                                          frame_size[1],
-                                         self.camera_name)
+                                         self.camera_name,
+                                         data_is_stable=getattr(cam_frame, "data_is_stable", False))
                     frame_data.append(aframe)
                     self.frame_number += 1
 
