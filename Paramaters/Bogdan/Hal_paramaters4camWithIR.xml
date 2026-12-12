@@ -596,16 +596,26 @@
             <configuration>
                 <ir_laser type="string">none_irlaser</ir_laser>
                 <ir_power type="int">10</ir_power>
-                <lock_modes type="string">MotorizedZLockMode,CalibratedZLockMode,NoLockMode,BracketedCalibratedZLockMode</lock_modes>
+                <lock_modes type="string">MotorizedZLockMode,CalibratedZLockMode,NoLockMode,BracketedCalibratedZLockMode,MotorizedZCalibrationMode</lock_modes>
                 <qpd type="string">uc480_camera</qpd>
 				<z_stage type="string">tiger_controller.z_stage</z_stage>
                 <parameters>
+                    <calibration_scan>
+                        <zmin type="float">-50.0</zmin>
+                        <zmax type="float">25.0</zmax>
+                        <zstep type="float">0.5</zstep>
+                        <nframes type="int">5</nframes>
+                        <discard_frames type="int">2</discard_frames>
+                        <frame_timeout_s type="float">2.0</frame_timeout_s>
+                        <return_to_start type="boolean">True</return_to_start>
+                    </calibration_scan>
                     <bracketed_z>
                         <samples_per_position type="int">3</samples_per_position>
                         <history_max_age_s type="float">20.0</history_max_age_s>
                         <sample_timeout_s type="float">2.0</sample_timeout_s>
                     </bracketed_z>
                     <calibrated_z>
+                        <moving_average_window type="int">5</moving_average_window>
                         <!-- Metric used when these Z versus IR-offset pairs were measured. -->
                         <offset_metric type="string">horizontal</offset_metric>
                         <!-- JSON array of measured [HAL Z in microns, displayed IR offset in nm] pairs. -->

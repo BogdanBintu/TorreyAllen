@@ -5,7 +5,7 @@ all the behaviors of the focus lock.
 
 Hazen 05/15
 """
-import json
+import csv
 import math
 import numpy
 import scipy.optimize
@@ -19,6 +19,7 @@ from PyQt5 import QtCore
 
 import storm_control.sc_library.halExceptions as halExceptions
 import storm_control.sc_library.parameters as params
+from storm_control.hal4000.focusLock import focusCalibration
 
 # Focus quality determination for the optimal lock.
 import storm_control.hal4000.focusLock.focusQuality as focusQuality
@@ -783,6 +784,113 @@ class MotorizedZLockMode(LockMode, LockedMixin):
         LockMode.z_stage_functionality.correctFocus(delta_z)
 
 
+class MotorizedZCalibrationMode(LockMode):
+    """Record a motorized-Z versus IR-offset table without active feedback."""
+
+    calibrationFinished = QtCore.pyqtSignal(str, bool)
+
+    @staticmethod
+    def addParameters(parameters):
+        CalibratedZLockMode.addCalibrationParameters(parameters)
+        if parameters.has("calibration_scan"):
+            return
+        p = parameters.addSubSection("calibration_scan")
+        for name, value, description in (
+                ("zmin", -50.0, "Start of calibration relative to current Z (microns)."),
+                ("zmax", 25.0, "End of calibration relative to current Z (microns)."),
+                ("zstep", 0.5, "Calibration Z step (microns)."),
+                ("frame_timeout_s", 2.0, "Timeout waiting for the next fresh IR frame (seconds).")):
+            p.add(params.ParameterFloat(name=name, value=value, description=description))
+        p.add(params.ParameterInt(name="nframes", value=5,
+                                  description="Fresh IR frames to record at each settled Z."))
+        p.add(params.ParameterInt(name="discard_frames", value=2,
+                                  description="Skip this many fresh IR frames after each move to drain buffered images."))
+        p.add(params.ParameterSetBoolean(name="return_to_start", value=True,
+                                         description="Return to the initial Z after a completed scan."))
+
+    def __init__(self, **kwds):
+        super().__init__(**kwds)
+        self.name = "Calibrate"
+        self.calibration_scan = None
+        self.calibration_error = ""
+        self.qpd_offset_metric = "horizontal"
+        self.notify_on_finish = True
+        self.addParameters(self.parameters)
+
+    def isCalibrating(self):
+        return self.calibration_scan is not None
+
+    def getLockTarget(self):
+        return 0.0
+
+    def getLockButtonToolTip(self):
+        return self.calibration_error or "Save a Z versus IR-offset calibration CSV."
+
+    def shouldEnableLockButton(self):
+        return not self.calibration_error
+
+    def newParameters(self, parameters):
+        if self.isCalibrating():
+            self.cancelCalibration()
+        super().newParameters(parameters)
+        try:
+            focusCalibration.validateScanSettings(parameters.get("calibration_scan"))
+            focusCalibration.validateMovingAverageWindow(parameters.get("calibrated_z.moving_average_window"))
+        except ValueError as error:
+            self.calibration_error = str(error)
+        else:
+            self.calibration_error = ""
+
+    def startCalibration(self, filename):
+        if self.isCalibrating():
+            return
+        stage = LockMode.z_stage_functionality
+        if not callable(getattr(stage, "beginCalibrationScan", None)):
+            self.calibrationFinished.emit("Calibration requires the motorized Z stage.", True)
+            return
+        try:
+            self.calibration_scan = focusCalibration.CalibrationScan(
+                stage, self.parameters.get("calibration_scan"), filename,
+                self.qpd_offset_metric, self.finishCalibration,
+                moving_average_window=self.parameters.get("calibrated_z.moving_average_window"),
+                parent=self)
+        except (ValueError, OverflowError) as error:
+            self.calibrationFinished.emit(str(error), True)
+            return
+        self.behavior = "calibrating"
+        self.notify_on_finish = True
+        self.calibration_scan.start()
+
+    def finishCalibration(self, message, is_error):
+        self.calibration_scan = None
+        self.behavior = "none"
+        if not self.notify_on_finish:
+            print(message)
+            message = ""
+        self.calibrationFinished.emit(message, is_error)
+
+    def cancelCalibration(self, notify=True):
+        if self.isCalibrating():
+            if not notify:
+                self.notify_on_finish = False
+            self.calibration_scan.cancel()
+
+    def stopLock(self):
+        self.cancelCalibration()
+
+    def startFilm(self):
+        self.cancelCalibration(notify=False)
+
+    def handleJump(self, jumpsize):
+        if not self.isCalibrating():
+            LockMode.z_stage_functionality.goRelative(jumpsize)
+
+    def handleQPDUpdate(self, qpd_state):
+        super().handleQPDUpdate(qpd_state)
+        if self.isCalibrating():
+            self.calibration_scan.handleReading(qpd_state)
+
+
 class MotorizedFocusSweep(QtCore.QObject):
     """Step through a bounded Z range, evaluating a fresh IR sample at each stop."""
 
@@ -896,14 +1004,7 @@ class CalibratedZLockMode(MotorizedZLockMode):
         self.focus_sweep = None
         self.qpd_offset_metric = None
 
-        if not self.parameters.has("calibrated_z"):
-            settings = self.parameters.addSubSection("calibrated_z")
-            settings.add(params.ParameterString(
-                name="calibration_points", value="",
-                description="Measured [Z in microns, displayed IR offset in nm] pairs as a JSON array."))
-            settings.add(params.ParameterFloat(
-                name="tolerance_um", value=0.1,
-                description="Maximum remaining Z error in microns to consider the lock good."))
+        self.addCalibrationParameters(self.parameters)
 
         # Keep these settings readable in saved presets even when only the
         # original calibrated mode is listed in the focus-lock dropdown.
@@ -919,10 +1020,24 @@ class CalibratedZLockMode(MotorizedZLockMode):
                 name="sample_timeout_s", value=2.0,
                 description="Maximum age of IR frames used for correction or lock confirmation in seconds."))
 
-        if not self.parameters.has("calibrated_z.offset_metric"):
-            self.parameters.get("calibrated_z").add(params.ParameterString(
+    @staticmethod
+    def addCalibrationParameters(parameters):
+        if not parameters.has("calibrated_z"):
+            settings = parameters.addSubSection("calibrated_z")
+            settings.add(params.ParameterString(
+                name="calibration_points", value="",
+                description="Calibration CSV/JSON filename or inline [Z in microns, displayed IR offset in nm] pairs."))
+            settings.add(params.ParameterFloat(
+                name="tolerance_um", value=0.1,
+                description="Maximum remaining Z error in microns to consider the lock good."))
+        if not parameters.has("calibrated_z.offset_metric"):
+            parameters.get("calibrated_z").add(params.ParameterString(
                 name="offset_metric", value="horizontal",
                 description="IR offset metric used when recording these calibration points."))
+        if not parameters.has("calibrated_z.moving_average_window"):
+            parameters.get("calibrated_z").add(params.ParameterInt(
+                name="moving_average_window", value=focusCalibration.DEFAULT_MOVING_AVERAGE_WINDOW,
+                description="Moving average across this many adjacent valid Z positions (1 disables smoothing)."))
 
     def applyCorrection(self, delta_z):
         LockMode.z_stage_functionality.correctFocus(delta_z, calibrated=True)
@@ -938,10 +1053,11 @@ class CalibratedZLockMode(MotorizedZLockMode):
         finished(reason)
 
     def getCorrection(self, offset):
-        offsets, positions = self.calibration
-        measured_z = numpy.interp(offset, offsets, positions)
-        target_z = numpy.interp(self.lm_target, offsets, positions)
+        measured_z = focusCalibration.interpolateZ(self.calibration, offset)
+        target_z = focusCalibration.interpolateZ(self.calibration, self.lm_target)
         correction = target_z - measured_z
+        if not math.isfinite(correction):
+            return 0.0, False
         tolerance = max(self.tolerance_um, LockMode.z_stage_functionality.focus_minimum_step)
         if abs(correction) <= tolerance:
             return 0.0, True
@@ -969,11 +1085,9 @@ class CalibratedZLockMode(MotorizedZLockMode):
     def hasGoodSignal(self, qpd_state):
         if self.calibration is None or not super().hasGoodSignal(qpd_state):
             return False
-        offsets, _ = self.calibration
         return (LockMode.z_stage_functionality.focusSampleIsFresh(
                     qpd_state.get("sample_started_at", -math.inf)) and
-                offsets[0] <= qpd_state["offset"] <= offsets[-1] and
-                (self.capture_target or offsets[0] <= self.lm_target <= offsets[-1]))
+                (self.capture_target or math.isfinite(self.lm_target)))
 
     def isGoodLock(self):
         stage = LockMode.z_stage_functionality
@@ -989,37 +1103,26 @@ class CalibratedZLockMode(MotorizedZLockMode):
 
         settings = parameters.get("calibrated_z")
         self.calibration = None
-        metric = settings.get("offset_metric", "horizontal").strip().lower()
-        if self.qpd_offset_metric is not None and metric != self.qpd_offset_metric:
-            self.calibration_error = (
-                "The IR camera uses '{}' offsets, but the calibration is for '{}'. "
-                "Enter calibration points measured with the current metric and set calibrated_z.offset_metric."
-                .format(self.qpd_offset_metric, metric))
-            return
         points_text = settings.get("calibration_points").strip()
         if not points_text:
-            self.calibration_error = "Enter measured pairs in calibrated_z.calibration_points to enable Lock."
+            self.calibration_error = "Enter measured pairs or a filename in calibrated_z.calibration_points to enable Lock."
             return
 
         try:
-            pairs = numpy.asarray(json.loads(points_text), dtype=float)
-            if pairs.ndim != 2 or pairs.shape[0] < 2 or pairs.shape[1] != 2 or not numpy.isfinite(pairs).all():
-                raise ValueError("Enter at least two finite [Z in microns, IR offset in nm] pairs.")
-            positions, offsets_nm = pairs[pairs[:, 0].argsort()].T
-            if numpy.any(positions[1:] <= positions[:-1]):
-                raise ValueError("Use a distinct Z position for each calibration point.")
-            offsets = 0.001 * offsets_nm
-            if offsets[-1] < offsets[0]:
-                offsets, positions = offsets[::-1], positions[::-1]
-            if numpy.any(offsets[1:] <= offsets[:-1]):
-                raise ValueError("IR offsets must increase or decrease consistently across the Z calibration.")
+            metric = settings.get("offset_metric", "horizontal").strip().lower()
+            calibration, metric = focusCalibration.readCalibration(
+                points_text, metric, settings.get("moving_average_window"))
+            if self.qpd_offset_metric is not None and metric != self.qpd_offset_metric:
+                raise ValueError("The IR camera uses '{}' offsets, but the calibration is for '{}'. "
+                                 "Use a calibration recorded with the current metric.".format(
+                                     self.qpd_offset_metric, metric))
             tolerance = settings.get("tolerance_um")
             if not math.isfinite(tolerance) or tolerance <= 0.0:
                 raise ValueError("Set calibrated_z.tolerance_um to a positive value.")
-        except (TypeError, ValueError, OverflowError) as error:
+        except (OSError, csv.Error, TypeError, ValueError, OverflowError) as error:
             self.calibration_error = str(error)
         else:
-            self.calibration = (offsets, positions)
+            self.calibration = calibration
             self.calibration_error = ""
             self.tolerance_um = tolerance
 
@@ -1051,23 +1154,22 @@ class CalibratedZLockMode(MotorizedZLockMode):
             finished("Focus search range, step and offset threshold must be finite and positive.")
             return True
 
-        offsets, _ = self.calibration
         target = self.lm_target
-        if not offsets[0] <= target <= offsets[-1]:
-            finished("The focus lock target is outside the IR calibration range.")
+        if not math.isfinite(target):
+            finished("The focus lock target must be finite.")
             return True
 
         stage = LockMode.z_stage_functionality
         frame = self.last_ir_frame
         if frame is not None and stage.focusSampleIsFresh(frame.get("sample_started_at", -math.inf)):
             offset = frame.get("two_spot_offset")
-            if offset is not None and offsets[0] <= offset <= offsets[-1] and frame["sum"] > self.lm_min_sum:
-                finished("The IR spots are in calibration range, but the focus lock did not settle.")
+            if offset is not None and math.isfinite(offset) and frame["sum"] > self.lm_min_sum:
+                finished("The IR spots are usable, but the focus lock did not settle.")
                 return True
 
         def accepts(qpd_state):
             offset = qpd_state.get("two_spot_offset")
-            return (offset is not None and offsets[0] <= offset <= offsets[-1] and
+            return (offset is not None and math.isfinite(offset) and
                     abs(offset - target) <= threshold and qpd_state["sum"] > minimum_sum)
 
         self.setLockStatus(False)
@@ -1241,10 +1343,14 @@ class BracketedCalibratedZLockMode(CalibratedZLockMode):
             self.setLockTarget(float(numpy.median(readings)))
             return
 
-        offsets, positions = self.calibration
         # Use only differences in the inverse calibration. No absolute
         # relationship between the coverslip height and motor Z is assumed.
-        errors = numpy.interp(readings, offsets, positions) - numpy.interp(self.lm_target, offsets, positions)
+        errors = (focusCalibration.interpolateZ(self.calibration, readings) -
+                  focusCalibration.interpolateZ(self.calibration, self.lm_target))
+        if not numpy.isfinite(errors).all():
+            self.resetRefinement()
+            self.clearSamples()
+            return
         error = float(numpy.median(errors))
         noise = float(numpy.median(numpy.abs(errors - error)))
         sample = BracketedZSample(z, error, noise, timestamp)

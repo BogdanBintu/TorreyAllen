@@ -248,6 +248,8 @@ class CalibrationMetricTests(unittest.TestCase):
     def test_camera_metric_must_match_calibration_in_all_calibrated_modes(self):
         parameter_file = Path(__file__).resolve().parents[2] / "Paramaters" / "Hal_paramaters4camWithIR.xml"
         configuration = parameters.config(parameter_file).get("modules.focuslock.configuration")
+        configuration.setv("parameters.calibrated_z.offset_metric", "horizontal")
+        configuration.setv("parameters.calibrated_z.calibration_points", "[[0, 1000], [10, -1000]]")
         view = focusLock.FocusLockView(configuration=configuration, module_name="focuslock")
         self.addCleanup(view.close)
         view.setEnabled(True)

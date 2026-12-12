@@ -582,7 +582,7 @@
                 <transpose type="boolean">True</transpose>
                 <use_storm_analysis type="boolean">True</use_storm_analysis>
                 <!-- horizontal, euclidean, lower_corners or upper_corners -->
-                <offset_metric type="string">horizontal</offset_metric>
+                <offset_metric type="string">lower_corners</offset_metric>
                 <units_to_microns type="float">0.1</units_to_microns> 
                 <pixel_clock type="int">5</pixel_clock>
                 <!-- Units_to microns: 0.25-25X,0.05 negative is because in the current setup the spots 
@@ -597,35 +597,45 @@
             <configuration>
                 <ir_laser type="string">none_irlaser</ir_laser>
                 <ir_power type="int">10</ir_power>
-                <lock_modes type="string">BracketedCalibratedZLockMode,CalibratedZLockMode,MotorizedZLockMode,NoLockMode</lock_modes>
+                <lock_modes type="string">BracketedCalibratedZLockMode,CalibratedZLockMode,MotorizedZLockMode,NoLockMode,MotorizedZCalibrationMode</lock_modes>
                 <qpd type="string">uc480_camera</qpd>
 				<z_stage type="string">tiger_controller.z_stage</z_stage>
                 <parameters>
+                    <calibration_scan>
+                        <zmin type="float">-100.0</zmin>
+                        <zmax type="float">40.0</zmax>
+                        <zstep type="float">0.5</zstep>
+                        <nframes type="int">5</nframes>
+                        <discard_frames type="int">2</discard_frames>
+                        <frame_timeout_s type="float">2.0</frame_timeout_s>
+                        <return_to_start type="boolean">True</return_to_start>
+                    </calibration_scan>
                     <bracketed_z>
                         <samples_per_position type="int">3</samples_per_position>
                         <history_max_age_s type="float">20.0</history_max_age_s>
                         <sample_timeout_s type="float">2.0</sample_timeout_s>
                     </bracketed_z>
                     <calibrated_z>
+                        <moving_average_window type="int">7</moving_average_window>
                         <!-- Metric used when these Z versus IR-offset pairs were measured. -->
 						<!-- lower_corners, upper_corners, euclidean, or horizontal -->
                         <offset_metric type="string">lower_corners</offset_metric>
                         <!-- JSON array of measured [HAL Z in microns, displayed IR offset in nm] pairs. -->
-                        <calibration_points type="string">[[-250,-33072.2],[-245,-32143.8],[-240,-31215.3],[-235,-30286.9],[-230,-29358.5],[-225,-28430.1],[-220,-27501.7],[-215,-26573.3],[-210,-25644.9],[-205,-24716.5],[-200,-23788.1],[-195,-22859.7],[-190,-21931.3],[-185,-21002.8],[-180,-20074.4],[-175,-19146.0],[-170,-18217.6],[-165,-17289.2],[-160,-16360.8],[-155,-15432.4],[-150,-14504.0],[-145,-13575.6],[-140,-12647.2],[-135,-11718.8],[-130,-10790.3],[-125,-9861.9],[-120,-8933.5],[-115,-8005.1],[-110,-7076.7],[-105,-6148.3],[-100,-5219.9],[-95,-4291.5],[-90,-3363.1],[-85,-2434.7],[-80,-1506.3],[-75,-577.8],[-70,350.6],[-65,1279.0],[-60,2207.4],[-55,3135.8],[-50,4064.2],[-45,4809.5],[-40,5370.5],[-35,5854.3],[-30,6333.0],[-25,6873.0],[-20,7356.5],[-15,7724.0],[-10,8101.5],[-5,8489.0],[0,8844.1],[5,9178.7],[10,9457.8],[15,9684.0],[20,9891.9],[25,10065.1],[30,10184.9],[35,10304.7],[40,10424.5],[45,10544.3],[50,10664.1],[55,10783.9],[60,10903.6],[65,11023.4],[70,11143.2],[75,11263.0],[80,11382.8],[85,11502.6],[90,11622.4],[95,11742.2],[100,11862.0],[105,11981.8],[110,12101.6],[115,12221.4],[120,12341.1],[125,12460.9],[130,12580.7],[135,12700.5],[140,12820.3],[145,12940.1],[150,13059.9],[155,13179.7],[160,13299.5],[165,13419.3],[170,13539.1],[175,13658.9],[180,13778.6],[185,13898.4],[190,14018.2],[195,14138.0],[200,14257.8],[205,14377.6],[210,14497.4],[215,14617.2],[220,14737.0],[225,14856.8],[230,14976.6],[235,15096.4],[240,15216.1],[245,15335.9],[250,15455.7]]</calibration_points>
-                        <tolerance_um type="float">1.5</tolerance_um>
+                        <calibration_points type="string">C:\TorreyAllen\bats\focus_calibration.csv</calibration_points>
+                        <tolerance_um type="float">0.75</tolerance_um>
                     </calibrated_z>
                     <find_sum>
                         <step_size type="float">2.0</step_size>
                     </find_sum>
                     <locked>
                         <buffer_length type="int">3</buffer_length>
-						<lock_gain type="float">1.0</lock_gain>
-                        <offset_threshold type="float">1000</offset_threshold>
+						<lock_gain type="float">0.5</lock_gain>
+                        <offset_threshold type="float">50</offset_threshold>
                     </locked>
                     <scan> <!-- from MF6 -->
                         <minimum_sum type="float">10000</minimum_sum>
                         <scan_step type="float">1.5</scan_step>
-                        <offset_threshold type="float">1000</offset_threshold>
+                        <offset_threshold type="float">500</offset_threshold>
                     </scan>
                     <jump_size type="float">1.5</jump_size>
                 </parameters>

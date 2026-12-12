@@ -12,6 +12,7 @@ import storm_control.sc_library.parameters as params
 
 import storm_control.hal4000.halLib.halDialog as halDialog
 import storm_control.hal4000.halLib.halMessage as halMessage
+import storm_control.hal4000.halLib.halMessageBox as halMessageBox
 import storm_control.hal4000.halLib.halModule as halModule
 
 import storm_control.hal4000.focusLock.lockControl as lockControl
@@ -32,6 +33,7 @@ class FocusLockView(halDialog.HalDialog):
     """
     jump = QtCore.pyqtSignal(float)
     lockStarted = QtCore.pyqtSignal(bool)
+    calibrationStarted = QtCore.pyqtSignal(str)
     lockTarget = QtCore.pyqtSignal(float)
     modeChanged = QtCore.pyqtSignal(object)
 
@@ -68,9 +70,13 @@ class FocusLockView(halDialog.HalDialog):
                                parent = self)
             self.ui.modeComboBox.addItem(a_object.getName())
             self.modes.append(a_object)
+            if isinstance(a_object, lockModes.MotorizedZCalibrationMode):
+                a_object.calibrationFinished.connect(self.handleCalibrationFinished)
 
         # Set parameters values based on the config file parameters.
         c_params = configuration.get("parameters")
+        if c_params.has("calibration_scan"):
+            lockModes.MotorizedZCalibrationMode.addParameters(self.parameters)
         for attr in params.difference(c_params, self.parameters):
             self.parameters.setv(attr, c_params.get(attr))
         self.newParameters(self.parameters)
@@ -97,7 +103,22 @@ class FocusLockView(halDialog.HalDialog):
         self.jump.emit(self.ui.jumpSpinBox.value())
 
     def handleLockButton(self):
-        
+        if isinstance(self.current_mode, lockModes.MotorizedZCalibrationMode):
+            if self.amLocked():
+                filename = self.chooseCalibrationFilename()
+                if not filename:
+                    self.ui.lockButton.setChecked(False)
+                    self.updateLockButton()
+                    return
+                self.setCalibrationControls(True)
+                self.ui.lockButton.setText("Stop Calibration")
+                self.calibrationStarted.emit(filename)
+            else:
+                self.ui.lockButton.setText("Stopping...")
+                self.ui.lockButton.setEnabled(False)
+                self.lockStarted.emit(False)
+            return
+
         # This is called after the button's state has changed.
         if self.amLocked():
             self.ui.lockButton.setText("Unlock")
@@ -105,6 +126,27 @@ class FocusLockView(halDialog.HalDialog):
         else:
             self.ui.lockButton.setText("Lock")
             self.lockStarted.emit(False)
+
+    def chooseCalibrationFilename(self):
+        dialog = QtWidgets.QFileDialog(self, "Save Z Focus Calibration", "", "CSV files (*.csv)")
+        dialog.setAcceptMode(QtWidgets.QFileDialog.AcceptSave)
+        dialog.setDefaultSuffix("csv")
+        dialog.selectFile("focus_calibration.csv")
+        filename = dialog.selectedFiles()[0] if dialog.exec_() else ""
+        dialog.deleteLater()
+        return filename
+
+    def setCalibrationControls(self, active):
+        for widget in (self.ui.modeComboBox, self.ui.jumpNButton, self.ui.jumpPButton,
+                       self.ui.jumpSpinBox, self.ui.lockTargetSpinBox):
+            widget.setEnabled(not active)
+
+    def handleCalibrationFinished(self, message, is_error):
+        self.ui.lockButton.setChecked(False)
+        self.setCalibrationControls(False)
+        self.updateLockButton()
+        if message:
+            halMessageBox.halMessageBoxInfo(message, is_error=is_error)
 
     def handleLockTarget(self, new_target):
         # For convenience targets appear in the GUI as nanometers, but
@@ -115,6 +157,12 @@ class FocusLockView(halDialog.HalDialog):
 
         # Clean up previous mode.
         if self.current_mode is not None:
+            if (isinstance(self.current_mode, lockModes.MotorizedZCalibrationMode) and
+                    self.current_mode.isCalibrating()):
+                self.ui.modeComboBox.blockSignals(True)
+                self.ui.modeComboBox.setCurrentIndex(self.modes.index(self.current_mode))
+                self.ui.modeComboBox.blockSignals(False)
+                return
 
             # This will turn off the lock, if it is on.
             if self.amLocked():
@@ -128,6 +176,10 @@ class FocusLockView(halDialog.HalDialog):
         # as it looks like copies of the mode get stored, messing up
         # newParameters().
         self.current_mode = self.modes[index]
+        if isinstance(self.current_mode, lockModes.CalibratedZLockMode):
+            # A calibration scan may just have created or replaced the file
+            # at calibrated_z.calibration_points. Reload it on selection.
+            self.current_mode.newParameters(self.parameters)
         self.updateLockButton()
 
         # Connect signals.
@@ -148,9 +200,16 @@ class FocusLockView(halDialog.HalDialog):
 
             mode_name = tcp_message.getData("mode_name")
             locked = tcp_message.getData("locked")
+            if (isinstance(self.current_mode, lockModes.MotorizedZCalibrationMode) and
+                    self.current_mode.isCalibrating()):
+                tcp_message.setError(True, "Wait for the Z calibration to finish or stop it first.")
+                return True
 
             for i in range(self.ui.modeComboBox.count()):
                 if (mode_name == self.ui.modeComboBox.itemText(i)):
+                    if locked and isinstance(self.modes[i], lockModes.MotorizedZCalibrationMode):
+                        tcp_message.setError(True, "Start calibration from the Focus Lock window to select a CSV file.")
+                        return True
                     self.ui.modeComboBox.setCurrentIndex(i)
                     if locked and not self.amLocked() and self.ui.lockButton.isEnabled():
                         self.ui.lockButton.click()
@@ -176,6 +235,14 @@ class FocusLockView(halDialog.HalDialog):
             self.updateLockButton()
 
     def updateLockButton(self):
+        if isinstance(self.current_mode, lockModes.MotorizedZCalibrationMode):
+            if self.current_mode.isCalibrating():
+                self.ui.lockButton.setText("Stop Calibration" if self.amLocked() else "Stopping...")
+                self.ui.lockButton.setEnabled(self.amLocked())
+                return
+            self.ui.lockButton.setText("Calibrate")
+        else:
+            self.ui.lockButton.setText("Unlock" if self.amLocked() else "Lock")
         enabled = self.current_mode.shouldEnableLockButton()
         if not enabled and self.amLocked():
             self.ui.lockButton.click()
@@ -193,7 +260,7 @@ class FocusLockView(halDialog.HalDialog):
             get_metric = getattr(functionality, "getOffsetMetric", None)
             metric = get_metric() if get_metric is not None else "horizontal"
             for mode in self.modes:
-                if isinstance(mode, lockModes.CalibratedZLockMode):
+                if isinstance(mode, (lockModes.CalibratedZLockMode, lockModes.MotorizedZCalibrationMode)):
                     mode.qpd_offset_metric = metric
 
         self.lock_display.setFunctionality(name, functionality)
@@ -242,6 +309,7 @@ class FocusLock(halModule.HalModule):
         self.control.controlMessage.connect(self.handleControlMessage)
         self.view.jump.connect(self.control.handleJump)
         self.view.lockStarted.connect(self.control.handleLockStarted)
+        self.view.calibrationStarted.connect(self.control.startCalibration)
         self.view.lockTarget.connect(self.control.handleLockTarget)
         self.view.modeChanged.connect(self.control.handleModeChanged)
 
@@ -252,6 +320,8 @@ class FocusLock(halModule.HalModule):
                                            "resp" : None})
         
     def cleanUp(self, qt_settings):
+        if isinstance(self.control.lock_mode, lockModes.MotorizedZCalibrationMode):
+            self.control.lock_mode.cancelCalibration(notify=False)
         self.view.cleanUp(qt_settings)
 
     def handleControlMessage(self, message):
@@ -303,6 +373,9 @@ class FocusLock(halModule.HalModule):
             self.sendMessage(halMessage.HalMessage(m_type = "get functionality",
                                                    data = {"name" : self.configuration.get("z_stage"),
                                                            "extra data" : "z_stage"}))
+
+        elif message.isType("film lockout"):
+            self.control.setFilmLockout(message.getData()["locked out"], message=message)
 
         elif message.isType("lock jump"):
             self.control.handleJump(message.getData()["delta"])

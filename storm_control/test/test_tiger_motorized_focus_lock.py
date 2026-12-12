@@ -54,7 +54,7 @@ class MotorizedFocusLockTests(unittest.TestCase):
         self.patch(tigerModule.hardwareModule, "runHardwareTask",
                    lambda module, message, task: task())
         self.parameters_dir = Path(__file__).resolve().parents[2] / "Paramaters"
-        modules = parameters.config(self.parameters_dir / "Hal_paramaters4camWithIR.xml").get("modules")
+        modules = parameters.config(self.parameters_dir / "Bogdan" / "Hal_paramaters4camWithIR.xml").get("modules")
         with mock.patch.object(tigerModule.tiger, "Tiger", return_value=self.fake), mock.patch.object(
                 tigerModule.hardwareModule.BufferedFunctionality, "mustRun", new=self.runInPlace):
             self.controller = tigerModule.TigerController(
@@ -344,19 +344,22 @@ class MotorizedFocusLockTests(unittest.TestCase):
         self.assertEqual(self.stage.getCurrentPosition(), 46.0)
         self.assertEqual([cmd for cmd in self.fake.commands if cmd.startswith("M Z=")], ["M Z=-460.00"])
 
-    def test_calibrated_z_applies_its_own_step_limit_and_stays_in_range(self):
+    def test_calibrated_z_extrapolates_and_applies_its_own_step_limit(self):
         self.selectCalibratedZ("[[46, 100], [51, 600]]")
         self.stage.calibrated_focus_maximum_step = 3.0
         self.view.ui.lockButton.click()
         self.sendReading(0.1)
         self.view.ui.lockTargetSpinBox.setValue(500)
-        self.sendReading(0.9)
-        self.sendReading(0.1, good=False)
+        self.sendReading(0.9, good=False)
         self.assertFalse(self.corrections)
+        self.sendReading(0.9)
+        self.assertEqual(self.corrections[0]["args"][0], -3.0)
+        self.runCorrection()
+        self.assertAlmostEqual(self.stage.getCurrentPosition(), 43.0)
         self.sendReading(0.1)
         self.assertEqual(self.corrections[0]["args"][0], 3.0)
         self.runCorrection()
-        self.assertEqual(self.stage.getCurrentPosition(), 49.0)
+        self.assertAlmostEqual(self.stage.getCurrentPosition(), 46.0)
         self.assertEqual(self.stage.focus_maximum_step, 2.0)
 
     def test_calibrated_z_resumes_after_encoder_return(self):
@@ -457,7 +460,7 @@ class MotorizedFocusLockTests(unittest.TestCase):
         self.control.handleCheckFocusLock()
 
         self.assertFalse(request.getResponse("focus_status"))
-        self.assertIn("IR spots are in calibration range", request.getErrorMessage())
+        self.assertIn("IR spots are usable", request.getErrorMessage())
         self.assertEqual(message.getRefCount(), 0)
         self.assertFalse(self.corrections)
 

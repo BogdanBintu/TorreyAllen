@@ -23,6 +23,7 @@ class LockControl(QtCore.QObject):
         self.qpd_functionality = None
         self.timing_functionality = None
         self.working = False
+        self.filming = False
         self.z_stage_functionality = None
 
         # These are used for diagnostics.
@@ -339,7 +340,36 @@ class LockControl(QtCore.QObject):
             # Start polling the QPD.
             self.qpd_functionality.getOffset()
         
+    def setFilmLockout(self, locked_out, message=None):
+        self.filming = locked_out
+        if locked_out and hasattr(self.lock_mode, "cancelCalibration"):
+            mode = self.lock_mode
+            if message is not None and mode.isCalibrating():
+                # Keep the film lockout message pending until the current Z
+                # worker has returned and released the stage. Film sends a
+                # synchronous start-film message, so encoder preparation
+                # cannot begin during a calibration move.
+                message.incRefCount()
+
+                def calibrationFinished(_message, _is_error):
+                    mode.calibrationFinished.disconnect(calibrationFinished)
+                    message.decRefCount()
+
+                mode.calibrationFinished.connect(calibrationFinished)
+            mode.cancelCalibration(notify=False)
+
+    def startCalibration(self, filename):
+        if not hasattr(self.lock_mode, "startCalibration"):
+            return
+        if not self.working or self.filming or self.current_state is not None:
+            self.lock_mode.calibrationFinished.emit(
+                "Wait until the focus-lock hardware is ready and the acquisition or focus check has finished.",
+                True)
+            return
+        self.lock_mode.startCalibration(filename)
+
     def startFilm(self, film_settings):
+        self.setFilmLockout(True)
         # Open file to save the lock status at each frame.
         if self.working:
             if film_settings.isSaved():
@@ -382,6 +412,7 @@ class LockControl(QtCore.QObject):
             self.lock_mode.startLockBehavior(sub_mode_name, sub_mode_params)
 
     def stopFilm(self):
+        self.filming = False
         if self.working:
             if self.offset_fp is not None:
                 self.offset_fp.close()

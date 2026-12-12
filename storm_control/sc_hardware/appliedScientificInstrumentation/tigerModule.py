@@ -171,6 +171,7 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
         self.encoder_scan = encoder_scan
         self.encoder_scan_active = False
         self.feedback_move_active = False
+        self.calibration_scan_active = False
         self.feedback_polling_timers = []
         self.xy_is_moving = xy_is_moving or (lambda: False)
         self.have_position = False
@@ -372,6 +373,7 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
             self.zStagePosition.emit(self.z_position)
         self.invalidateFocusSample()
         self.feedback_move_active = False
+        self.calibration_scan_active = False
         for timer, was_active in self.feedback_polling_timers:
             if was_active:
                 timer.start()
@@ -384,6 +386,16 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
         self.beginFeedbackMove()
         return True
 
+    def beginCalibrationScan(self):
+        # Calibration reserves the same verified-motion path as recovery,
+        # while the actual focus lock remains disengaged.
+        if (not self.running or self.focus_lock_active or self.focus_move_pending or
+                self.focusIsSuspended()):
+            return False
+        self.beginFeedbackMove()
+        self.calibration_scan_active = True
+        return True
+
     def requestFocusSearchPosition(self, z_pos=None):
         self.mustRun(task=self.readOrMoveFocusSearchZ,
                      args=[z_pos, self.focus_sample_generation],
@@ -391,7 +403,8 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
 
     def readOrMoveFocusSearchZ(self, z_pos, generation):
         """Read or move Z in the hardware worker with the Tiger mutex held."""
-        if (not self.running or not self.focus_lock_active or generation != self.focus_sample_generation or
+        if (not self.running or not (self.focus_lock_active or self.calibration_scan_active) or
+                generation != self.focus_sample_generation or
                 not self.feedback_move_active or self.encoder_scan_active or self.xy_is_moving()):
             return None, "The Z stage became unavailable during the focus search."
         try:
@@ -403,7 +416,8 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
                 target = self.feedbackTarget(z_pos)
                 self.invalidateEncoderRange()
                 raw_z = self.moveAtPositioningSpeed(lambda: self.z_stage.moveZAndWait(
-                    target, timeout=10.0, settle_time=self.focus_settle_time,
+                    target, timeout=self.focus_move_timeout_s if self.calibration_scan_active else 10.0,
+                    settle_time=self.focus_settle_time,
                     tolerance=self.focus_move_tolerance, check_tolerance=self.focus_check_move_tolerance))
             self.feedbackTarget(-raw_z)
             return raw_z, None
