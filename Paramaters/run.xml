@@ -3,7 +3,7 @@
   
 
   <DASetDirectory>
-    <directory type="str">E:\BigBrain2\test4_smFISH_set1</directory>
+    <directory type="str">E:\BigBrain2\test5_smFISH_set1</directory>
   </DASetDirectory>
   <branch name="Position Loop Zscan1">
     <branch name="Conv_zscan1__0000">

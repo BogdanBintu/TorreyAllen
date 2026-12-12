@@ -114,6 +114,12 @@ overlaps XY where possible. Explicit Z targets still take priority.
 A manual Record, last movie, validation, or movie not followed by an XY
 move returns normally. If the next move does not arrive within 500 ms
 of film hardware completion, the watchdog requests a standalone return.
+A forced scan stop (2SCAN X=80) can leave Z briefly busy, even after
+restoring the positioning speed. For eligible movies, HAL waits for
+Z to become idle (up to 5 seconds) and verifies its actual position,
+without issuing a separate M Z. The saved focus position remains
+reserved for the next XYZ move. The wait is logged as
+`Tiger wait for Z idle after scan`; a timeout leaves focus suspended.
 A disconnect also requests that return. A motion failure does not cause
 a blind retry: the lock remains suspended until a verified return/move.
 Do not enable the optimization for a trajectory that is not physically

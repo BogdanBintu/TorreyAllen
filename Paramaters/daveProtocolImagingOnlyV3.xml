@@ -6,7 +6,7 @@
 
 
    
-       <change_directory>E:\BigBrain2\test4_smFISH_set1</change_directory> 
+       <change_directory>E:\BigBrain2\test5_smFISH_set1</change_directory> 
           <loop name = "Position Loop Zscan1" increment = "name"><item name = "Conv1"></item></loop>
             
 

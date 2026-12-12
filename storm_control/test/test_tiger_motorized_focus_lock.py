@@ -283,6 +283,60 @@ class MotorizedFocusLockTests(unittest.TestCase):
         self.sendReading(0.5, sample_started_at=sample)
         self.assertFalse(self.corrections)
 
+    def test_busy_z_after_forced_scan_stop_still_defers_return(self):
+        self.enableCombinedReturn()
+        self.startFilm(tcp_request=True, followed_by_xy_move=True)
+        self.cameraMessage(start=True)
+        self.cameraMessage(start=False)
+        self.assertIn("2SCAN X=80", self.fake.commands)
+        speed_index = self.fake.commands.index("S Z=1.000000")
+        self.assertLess(self.fake.commands.index("2SCAN X=80"), speed_index)
+
+        # Simulate two busy status replies after stop and speed restoration.
+        original_comm = self.fake.commWithResp
+        busy = iter([True, True, False])
+
+        def settling_z(command):
+            if command == "RS Z?":
+                self.fake.z_busy = next(busy, False)
+            return original_comm(command)
+
+        with mock.patch.object(self.fake, "commWithResp", side_effect=settling_z):
+            self.stopFilm()
+        self.assertEqual(self.fake.commands[speed_index+1:].count("RS Z?"), 3)
+        self.assertTrue(self.controller.encoder_focus_return_pending)
+        self.assertTrue(self.stage.focusIsSuspended())
+        self.assertFalse(any(c.startswith("M Z=") for c in self.fake.commands))
+        self.assertNotEqual(self.stage.getCurrentPosition(), 46.0)
+
+        reply = self.moveStage()
+        self.assertFalse(reply.hasError(), reply.getErrorMessage())
+        self.assertEqual([c for c in self.fake.commands if c.startswith("M Z=")],
+                         ["M Z=-460.00"])
+        iz = self.fake.commands.index("M Z=-460.00")
+        self.assertEqual(self.fake.commands[iz+1], "M X=1000.0 Y=2000.0")
+        self.assertEqual(self.stage.getCurrentPosition(), 46.0)
+        self.assertFalse(self.controller.encoder_focus_return_pending)
+        self.assertFalse(self.stage.focusIsSuspended())
+
+    def test_z_idle_timeout_does_not_command_a_return(self):
+        self.enableCombinedReturn()
+        self.startFilm(tcp_request=True, followed_by_xy_move=True)
+        self.cameraMessage(start=True)
+        self.cameraMessage(start=False)
+        self.fake.z_busy = True
+        clock = mock.Mock()
+        clock.monotonic.side_effect = [0.0, 5.0]
+        with mock.patch.object(tigerModule, "time", clock):
+            with self.assertRaisesRegex(tiger.TigerMoveError, "did not become idle"):
+                self.stopFilm()
+        self.assertEqual(self.fake.speed, 1.0)
+        self.assertFalse(any(c.startswith("M ") for c in self.fake.commands))
+        self.assertFalse(self.controller.encoder_focus_return_pending)
+        self.assertEqual(self.controller.encoder_focus_z, -46.0)
+        self.assertTrue(self.stage.focusIsSuspended())
+        self.assertFalse(self.controller.encoder_return_timer.isActive())
+
     def test_rejected_z_move_does_not_start_xy(self):
         self.deferReturn()
         self.fake.commands.clear()

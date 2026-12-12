@@ -767,6 +767,17 @@ class TigerController(stageModule.StageModule):
             if self.encoder_scan.scan_started:
                 self.encoder_focus_z = focus_z
 
+    @acquisitionTiming.timed("Tiger wait for Z idle after scan")
+    def waitForEncoderZIdle(self):
+        """Wait for a stopped scan's Z axis to settle, without commanding motion."""
+        if self.encoder_scan.scan_started or self.encoder_scan.original_speed is not None:
+            raise EncoderScanError("Encoder scan or its speed restoration is not complete")
+        deadline = time.monotonic() + 5.0
+        while self.controller.axisIsBusy("Z"):
+            if time.monotonic() >= deadline:
+                raise tiger.TigerMoveError("Encoder Z did not become idle for focus return")
+            time.sleep(0.02)
+
     @acquisitionTiming.timed("Tiger restore focus Z",
                              fields=lambda self: dict(raw_target_z=self.encoder_focus_z))
     def restoreEncoderFocusZ(self):
@@ -778,13 +789,7 @@ class TigerController(stageModule.StageModule):
         # Validate the saved coordinate, then require an idle, valid readback.
         stage = self.z_stage_fn
         stage.feedbackTarget(-focus_z)
-        if self.encoder_scan.scan_started or self.encoder_scan.original_speed is not None:
-            raise EncoderScanError("Encoder scan or its speed restoration is not complete")
-        deadline = time.monotonic() + 5.0
-        while self.controller.axisIsBusy("Z"):
-            if time.monotonic() >= deadline:
-                raise tiger.TigerMoveError("Encoder Z did not become idle for focus return")
-            time.sleep(0.02)
+        self.waitForEncoderZIdle()
         raw_z = self.controller.moveZAndWait(focus_z, timeout=10.0, check_tolerance=False)
         self.checkEncoderFocusReturn(raw_z, focus_z)
         self.encoder_focus_z = None
@@ -837,18 +842,18 @@ class TigerController(stageModule.StageModule):
     def stopEncoderFilm(self):
         def finish_motion():
             if self.encoder_defer_focus_return and self.encoder_focus_z is not None:
-                # Scan has stopped and fast speed has been restored. Cache
-                # actual Z for the display, while holding the focus lock and
-                # polling suspended until the combined XYZ move completes.
-                if not self.controller.axisIsBusy("Z"):
-                    raw_z = self.controller.axesPositionStrict(("Z",))["z"]
-                    self.z_stage_fn.feedbackTarget(-raw_z)
-                    self.z_stage_fn.setHardwarePosition(raw_z)
-                    self.z_stage_fn.zStagePosition.emit(-raw_z)
-                    self.encoder_focus_return_pending = True
-                    acquisitionTiming.event("encoder focus return deferred",
-                                            raw_target_z=self.encoder_focus_z, raw_z=raw_z)
-                    return
+                # Stopping a scan can leave Z briefly busy. Wait for it to
+                # become idle rather than falling back to a standalone M Z.
+                # Keep focus lock and polling suspended until the next XYZ move.
+                self.waitForEncoderZIdle()
+                raw_z = self.controller.axesPositionStrict(("Z",))["z"]
+                self.z_stage_fn.feedbackTarget(-raw_z)
+                self.z_stage_fn.setHardwarePosition(raw_z)
+                self.z_stage_fn.zStagePosition.emit(-raw_z)
+                self.encoder_focus_return_pending = True
+                acquisitionTiming.event("encoder focus return deferred",
+                                        raw_target_z=self.encoder_focus_z, raw_z=raw_z)
+                return
             self.restoreEncoderFocusZ()
         try:
             self.runEncoderTask(finish_motion)
