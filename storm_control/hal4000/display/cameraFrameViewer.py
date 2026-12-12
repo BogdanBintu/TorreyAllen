@@ -565,6 +565,15 @@ class CameraFrameViewer(QtWidgets.QFrame):
         the feeds that are currently available.
         """
         
+        # The configured default (or a saved preset's feed) may not exist
+        # in a different setup. Fall back to an available feed.
+        if not feed_names:
+            return
+        selected = self.getFeedName()
+        if selected not in feed_names:
+            default = self.default_parameters.get("feed_name")
+            selected = default if default in feed_names else sorted(feed_names)[0]
+
         # Disconnect signal.
         self.ui.feedComboBox.currentIndexChanged[str].disconnect()
 
@@ -573,7 +582,7 @@ class CameraFrameViewer(QtWidgets.QFrame):
         if (len(feed_names) > 1):
             for feed_name in sorted(feed_names):
                 self.ui.feedComboBox.addItem(feed_name)
-            self.ui.feedComboBox.setCurrentIndex(self.ui.feedComboBox.findText(self.getFeedName()))
+            self.ui.feedComboBox.setCurrentIndex(self.ui.feedComboBox.findText(selected))
             self.ui.feedComboBox.show()
         else:
             self.ui.feedComboBox.hide()
@@ -582,7 +591,7 @@ class CameraFrameViewer(QtWidgets.QFrame):
         self.ui.feedComboBox.currentIndexChanged[str].connect(self.handleFeedChange)
 
         # Switch to the correct feed.
-        self.handleFeedChange(self.getFeedName())
+        self.handleFeedChange(selected)
 
     def setParameter(self, pname, pvalue):
         """

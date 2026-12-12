@@ -183,6 +183,7 @@
   </display03>
   
   <film validate="False">
+    <live_mode type="boolean">False</live_mode>
     <acq_mode type="string">fixed_length</acq_mode>
     <auto_increment type="boolean">True</auto_increment>
     <auto_shutters type="boolean">False</auto_shutters>

@@ -45,6 +45,7 @@ class Settings(halModule.HalModule):
         self.locked_out = False
         self.wait_for = []
         self.waiting_on = []
+        self.pending_parameter_change = None
 
         self.view = parametersBox.ParametersBox(module_params = module_params,
                                                 qt_settings = qt_settings)
@@ -186,16 +187,26 @@ class Settings(halModule.HalModule):
         # are processing the current change.
         self.view.enableUI(False)
 
-        self.setLockout(True)
-        
         # is_edit means we are sending a modified version of the current parameters.
-        self.sendMessage(halMessage.HalMessage(m_type = "new parameters",
-                                               data = {"parameters" : parameters.copy(),
-                                                       "is_edit" : is_edit}))
+        # First let modules handle "changing parameters". Film queues a
+        # synchronized camera stop sequence in response to that message.
+        self.pending_parameter_change = {"parameters" : parameters.copy(),
+                                         "is_edit" : is_edit}
+        self.setLockout(True)
 
     def handleResponses(self, message):
 
-        if message.isType("current parameters"):
+        if message.isType("changing parameters"):
+            if message.getData()["changing"] and self.pending_parameter_change is not None:
+                data = self.pending_parameter_change
+                self.pending_parameter_change = None
+                # The stop-camera messages are now in the HAL queue.
+                # Wait for their workers to finish before changing settings.
+                self.sendMessage(halMessage.HalMessage(m_type = "new parameters",
+                                                       sync = True,
+                                                       data = data))
+
+        elif message.isType("current parameters"):
             
             # Update our copy of the current parameters.
             for response in message.getResponses():
@@ -228,13 +239,28 @@ class Settings(halModule.HalModule):
                         if "old parameters" in data:
                             self.view.updateCurrentParameters(response.source, data["old parameters"])
                     self.sendMessage(halMessage.HalMessage(m_type = "new parameters",
+                                                           sync = True,
                                                            data = {"parameters" : self.view.getCurrentParameters(),
                                                                    "is_edit" : True}))
                             
                 # Otherwise set the current selection back to previous selection.
-                # This will automatically send a 'new parameters' message.
+                # Stay in the same locked-out transaction: the cameras are
+                # already stopped, and must not restart with rejected settings.
                 else:
-                    self.view.revertSelection()
+                    for response in message.getResponses():
+                        data = response.getData()
+                        if "old parameters" in data:
+                            self.view.updatePreviousParameters(response.source,
+                                                               data["old parameters"].copy())
+                    blocked = self.view.blockSignals(True)
+                    try:
+                        self.view.revertSelection()
+                    finally:
+                        self.view.blockSignals(blocked)
+                    self.sendMessage(halMessage.HalMessage(m_type = "new parameters",
+                                                           sync = True,
+                                                           data = {"parameters" : self.view.getCurrentParameters().copy(),
+                                                                   "is_edit" : True}))
                 
             else:
                 #

@@ -39,11 +39,14 @@ class Display(halModule.HalModule):
         # There is always at least one display by default.
         # This display provides a CameraFrameViewerFunctionality().
         #
+        default_camera = self.parameters.get("default_camera", "camera1")
         if self.is_classic:
             self.viewers.append(cameraViewers.ClassicViewer(module_name = self.getNextViewerName(),
+                                                            camera_name = default_camera,
                                                             default_colortable = self.parameters.get("colortable")))
         else:
             camera_viewer = cameraViewers.DetachedViewer(module_name = self.getNextViewerName(),
+                                                         camera_name = default_camera,
                                                          default_colortable = self.parameters.get("colortable"))
             camera_viewer.halDialogInit(self.qt_settings, self.window_title + " camera viewer")        
             self.viewers.append(camera_viewer)

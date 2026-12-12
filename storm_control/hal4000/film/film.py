@@ -85,6 +85,14 @@ class FilmBox(QtWidgets.QGroupBox):
                                                        name = "want_bell",
                                                        value = True))
 
+        # A setup can override the startup state in its film parameters.
+        # Keep the historical default (preview on) when no value is supplied.
+        if not self.parameters.has("live_mode"):
+            self.parameters.add(params.ParameterSetBoolean(
+                description = "Run the cameras between movies",
+                name = "live_mode",
+                value = True))
+
         # Initial UI configuration.
         self.ui = filmUi.Ui_GroupBox()
         self.ui.setupUi(self)
@@ -217,7 +225,8 @@ class FilmBox(QtWidgets.QGroupBox):
         self.parameters.set("frames", index)
 
     def handleLiveMode(self, state):
-        self.liveModeChange.emit(state)
+        self.parameters.setv("live_mode", bool(state))
+        self.liveModeChange.emit(bool(state))
         
     def handleMode(self, index):
         if (index == 0):
@@ -244,15 +253,24 @@ class FilmBox(QtWidgets.QGroupBox):
         else:
             self.ui.modeComboBox.setCurrentIndex(1)
 
+        # The film module applies the hardware transition at a safe point
+        # in the parameter-change sequence, not from this checkbox update.
+        self.setLiveMode(parameters.get("live_mode", self.parameters.get("live_mode")))
+
     def setDirectory(self, new_directory):
         self.parameters.set("directory", new_directory)
         self.ui.directoryText.setText("  " + truncateFilename(new_directory))
         self.updateFilenameLabel()
 
     def setLiveMode(self, state):
-        self.ui.liveModeCheckBox.stateChanged.disconnect(self.handleLiveMode)
-        self.ui.liveModeCheckBox.setChecked(state)
-        self.ui.liveModeCheckBox.stateChanged.connect(self.handleLiveMode)
+        state = bool(state)
+        self.parameters.setv("live_mode", state)
+        # Also safe during __init__, before any signals have been connected.
+        previous = self.ui.liveModeCheckBox.blockSignals(True)
+        try:
+            self.ui.liveModeCheckBox.setChecked(state)
+        finally:
+            self.ui.liveModeCheckBox.blockSignals(previous)
 
     def setShutters(self, shutters_filename):
         self.ui.shuttersText.setText("  " + truncateFilename(shutters_filename))
@@ -340,6 +358,8 @@ class Film(halModule.HalModule):
         self.number_frames = 0
         self.number_fn_requested = 0
         self.parameter_change = False
+        self.parameters_changing = False
+        self.hal_started = False
         self.pixel_size = 1.0
         self.timing_functionality = None
         self.wait_for = []
@@ -430,6 +450,10 @@ class Film(halModule.HalModule):
             self.logfile_fp.close()
 
     def handleLiveModeChange(self, state):
+        if self.parameters_changing or not self.hal_started:
+            # The desired state has been saved by FilmBox. The settings
+            # handoff (or the initial start message) will apply it.
+            return
         if state:
             self.startCameras()
         else:
@@ -466,7 +490,14 @@ class Film(halModule.HalModule):
             # And we are done with the parameter change.
             if self.parameter_change and (self.number_fn_requested == 0):
                 self.parameter_change = False
-                self.sendMessage(halMessage.HalMessage(m_type = "parameters changed"))
+                # Cameras were stopped before the new parameters were
+                # applied. Start the preview only if the new preset asks
+                # for it, and let Settings wait for the camera workers.
+                if self.hal_started and self.view.amInLiveMode():
+                    self.startCameras(finalizer = self.notifyParametersChanged,
+                                       sync = True)
+                else:
+                    self.notifyParametersChanged()
 
         # Modules that need additional time to get ready to film should
         # specify at start up that they need to be waited for.
@@ -521,6 +552,12 @@ class Film(halModule.HalModule):
             # Now that everything is complete end the filming lock out.
             self.setLockout(False, acquisition_parameters = acq_p)
 
+    def notifyParametersChanged(self):
+        if self.hal_started:
+            self.sendMessage(halMessage.HalMessage(m_type = "live mode",
+                                                   data = {"live mode" : self.view.amInLiveMode()}))
+        self.sendMessage(halMessage.HalMessage(m_type = "parameters changed"))
+
     def handleStopCamera(self):
         if (self.film_state == "start"):
             self.startFilmingLevel2()
@@ -531,6 +568,22 @@ class Film(halModule.HalModule):
 
         if message.isType("change directory"):
             self.view.setDirectory(message.getData()["directory"])
+
+        elif message.isType("changing parameters"):
+            if message.getData()["changing"] and self.locked_out:
+                # Keep the existing prohibition on changing acquisition
+                # settings during a movie, before issuing any stop request.
+                raise halExceptions.HalException("'changing parameters' received while locked out.")
+            self.parameters_changing = message.getData()["changing"]
+            if self.parameters_changing:
+                # Settings waits for these stop messages (master, sync,
+                # slaves) before dispatching "new parameters". This avoids
+                # camera drivers restarting preview during reconfiguration.
+                self.view.enableUI(False)
+                if self.hal_started:
+                    self.stopCameras()
+            elif not self.locked_out:
+                self.view.enableUI(True)
                     
         elif message.isType("configuration"):
             if message.sourceIs("feeds"):
@@ -604,7 +657,8 @@ class Film(halModule.HalModule):
                 self.startCameras()
 
         elif message.isType("start"):
-            if self.view.amInLiveMode():
+            self.hal_started = True
+            if not self.parameters_changing and self.view.amInLiveMode():
                 self.startCameras()
 
         elif message.isType("start camera"):
@@ -653,11 +707,12 @@ class Film(halModule.HalModule):
             self.sendMessage(halMessage.HalMessage(m_type = "film lockout",
                                                    data = {"locked out" : self.locked_out}))
             
-    def startCameras(self):
+    def startCameras(self, finalizer = None, sync = False):
         acquisitionTiming.event("start cameras", phase=self.film_state, live=self.view.amInLiveMode())
         
         # Start slave camera(s) first.
         self.sendMessage(halMessage.HalMessage(m_type = "start camera",
+                                               sync = sync,
                                                data = {"master" : False}))
 
         # Force sync.
@@ -669,6 +724,7 @@ class Film(halModule.HalModule):
 
         # Start master camera(s) last.
         self.sendMessage(halMessage.HalMessage(m_type = "start camera",
+                                               finalizer = finalizer,
                                                data = {"master" : True}))
 
     @acquisitionTiming.timed("Film.startFilmingLevel1")

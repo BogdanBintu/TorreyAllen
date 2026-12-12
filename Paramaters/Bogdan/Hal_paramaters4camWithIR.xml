@@ -45,6 +45,7 @@
             <parameters>
                 <!-- The default color table. Other options are in hal4000/colorTables/all_tables -->
                 <colortable type="string">ramp.ctbl</colortable>
+                <default_camera type="string">camera4</default_camera>
 				<max_intensity type="int">65536</max_intensity>
             </parameters>
         </display>
@@ -63,6 +64,7 @@
             <!-- Film parameters specific to this setup go here. -->
             <parameters>
                 <extension desc="Movie file name extension" type="string" values=",Red,Green,Blue"></extension>
+                <live_mode desc="Run the cameras between movies" type="boolean">True</live_mode>
             </parameters>
         </film>
 
