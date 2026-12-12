@@ -10,6 +10,7 @@ from PyQt5 import QtCore
 import tifffile
 
 import storm_control.hal4000.halLib.halMessage as halMessage
+from storm_control.sc_library import acquisitionTiming
 
 
 class LockControl(QtCore.QObject):
@@ -55,7 +56,17 @@ class LockControl(QtCore.QObject):
         if state is None:
             return
 
-        if self.isGoodLock():
+        good_lock = self.isGoodLock()
+        if acquisitionTiming.enabled():
+            stage = self.z_stage_functionality
+            acquisitionTiming.event(
+                "focus check poll", remaining=state["num_checks"], good_lock=good_lock,
+                recovering=bool(state.get("confirming_recovery")),
+                pending_z=getattr(stage, "focus_move_pending", None),
+                encoder_active=getattr(stage, "encoder_scan_active", None),
+                feedback_move_active=getattr(stage, "feedback_move_active", None),
+                **acquisitionTiming.tcp_fields(state["tcp_message"]))
+        if good_lock:
             self.handleDone(True)
             return
 
@@ -74,14 +85,18 @@ class LockControl(QtCore.QObject):
             for name in ("z_center", "scan_step"):
                 if tcp_message.getData(name) is not None:
                     scan_params[name] = tcp_message.getData(name)
+            state["timing_scan"] = acquisitionTiming.begin(
+                "focus recovery scan", **acquisitionTiming.tcp_fields(tcp_message))
             if self.lock_mode.startFocusScan(scan_params, self.handleFocusScanFinished):
                 return
+            acquisitionTiming.end(state.pop("timing_scan", None), started_scan=False)
         self.handleDone(False)
 
     def handleFocusScanFinished(self, error):
         state = self.current_state
         if state is None:
             return
+        acquisitionTiming.end(state.pop("timing_scan", None), success=error is None)
         if error is not None:
             self.handleDone(False, error)
             return
@@ -125,6 +140,9 @@ class LockControl(QtCore.QObject):
                 self.startLock(lock_target = state["lock_target"])
 
             # This lets HAL know we have handled this message.
+            acquisitionTiming.end(state.pop("timing_scan", None), success=False)
+            acquisitionTiming.end(state.pop("timing_check", None), success=success,
+                                  focus_error=error is not None)
             state["message"].decRefCount()
 
     def cancelFocusCheck(self):
@@ -268,6 +286,10 @@ class LockControl(QtCore.QObject):
                                       "message" : message,
                                       "tcp_message" : tcp_message}
 
+                if acquisitionTiming.enabled():
+                    self.current_state["timing_check"] = acquisitionTiming.begin(
+                        "focus confirmation", mode=self.getLockModeName(),
+                        **acquisitionTiming.tcp_fields(tcp_message))
                 # The first check can complete synchronously.
                 message.incRefCount()
                 self.handleCheckFocusLock()
@@ -368,6 +390,7 @@ class LockControl(QtCore.QObject):
             return
         self.lock_mode.startCalibration(filename)
 
+    @acquisitionTiming.timed("focus lock startFilm")
     def startFilm(self, film_settings):
         self.setFilmLockout(True)
         # Open file to save the lock status at each frame.
@@ -411,6 +434,7 @@ class LockControl(QtCore.QObject):
         if self.working:
             self.lock_mode.startLockBehavior(sub_mode_name, sub_mode_params)
 
+    @acquisitionTiming.timed("focus lock stopFilm")
     def stopFilm(self):
         self.filming = False
         if self.working:

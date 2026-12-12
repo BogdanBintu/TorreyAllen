@@ -18,6 +18,7 @@ from PyQt5 import QtCore
 
 import storm_control.sc_library.halExceptions as halExceptions
 import storm_control.sc_library.parameters as params
+from storm_control.sc_library import acquisitionTiming
 import torch
 
 class ImageWriterException(halExceptions.HalException):
@@ -244,8 +245,11 @@ class ZarrStreamer:
     When the queue is full, add_frame waits for the writer to catch up.
     """
 
+    @acquisitionTiming.timed("Zarr streamer creation",
+                             fields=lambda self, filename, *args, **kwargs: dict(filename=filename))
     def __init__(self, filename, shape_xy, chunk_size=1, dtype="uint8",
                  batch_size=8, queue_size=16):
+        self.filename = filename
         self.shape_xy = tuple(int(size) for size in shape_xy)
         if len(self.shape_xy) != 2 or min(self.shape_xy) <= 0:
             raise ValueError("shape_xy must contain positive (height, width)")
@@ -280,6 +284,7 @@ class ZarrStreamer:
             raise RuntimeError("Background Zarr writing failed") from self._error
 
     def _put(self, item):
+        started = acquisitionTiming.mark()
         while True:
             self._raise_if_failed()
             try:
@@ -288,6 +293,9 @@ class ZarrStreamer:
             except Full:
                 continue
         self._raise_if_failed()
+        if started is not None:
+            acquisitionTiming.duration_if_slow("Zarr queue backpressure", started,
+                                               filename=self.filename, closing=item is _ZARR_STOP)
 
     def add_frame(self, frame, *, copy=True):
         """Queue a frame, copying by default to protect reused camera buffers.
@@ -308,6 +316,8 @@ class ZarrStreamer:
             )
         self._put(image)
 
+    @acquisitionTiming.timed("Zarr batch append",
+                             fields=lambda self, buffer: dict(filename=self.filename, frames=len(buffer)))
     def _flush_buffer(self, buffer):
         self.store.append(np.stack(buffer, axis=0), axis=0)
 
@@ -336,6 +346,7 @@ class ZarrStreamer:
             # Do not silently swallow disk-full or codec errors.
             self._error = error
 
+    @acquisitionTiming.timed("Zarr streamer close", fields=lambda self: dict(filename=self.filename))
     def close(self):
         if self._closed:
             self._raise_if_failed()
@@ -345,7 +356,8 @@ class ZarrStreamer:
             # FIFO sentinel follows every frame already accepted.
             self._put(_ZARR_STOP)
         finally:
-            self.thread.join()
+            with acquisitionTiming.span("Zarr writer join", filename=self.filename):
+                self.thread.join()
         self._raise_if_failed()
 
 
@@ -392,7 +404,9 @@ class ZarrFastFile(BaseFileWriter):
 
         # Usually zero-copy for the contiguous buffers returned by HAL.
         raw = np.ascontiguousarray(raw).reshape(-1)
+        started = acquisitionTiming.mark()
         image = uint16_to_sqrt_uint8(raw, SQRT_LUT).reshape(self.h, self.w)
+        acquisitionTiming.duration_if_slow("Zarr frame encoding", started, filename=self.filename)
         # Lookup returns a fresh array; the queue can take ownership directly.
         self.streamer.add_frame(image, copy=False)
         super().saveFrame()

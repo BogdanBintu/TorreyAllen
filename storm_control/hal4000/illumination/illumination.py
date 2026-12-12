@@ -12,6 +12,7 @@ from PyQt5 import QtCore, QtWidgets
 
 import storm_control.sc_library.halExceptions as halExceptions
 import storm_control.sc_library.parameters as params
+from storm_control.sc_library import acquisitionTiming
 import storm_control.sc_hardware.baseClasses.hardwareModule as hardwareModule
 
 import storm_control.hal4000.halLib.halDialog as halDialog
@@ -273,6 +274,7 @@ class IlluminationView(halDialog.HalDialog):
                         return False
         return True
 
+    @acquisitionTiming.timed("illumination restore constant-on states")
     def restoreConstantOnStates(self):
         if self.constant_on_states is not None:
             states = self.constant_on_states
@@ -281,6 +283,7 @@ class IlluminationView(halDialog.HalDialog):
                 channel.channel_ui.stopFilm()
                 channel.channel_ui.setOnOff(was_on)
         
+    @acquisitionTiming.timed("illumination startFilm")
     def startFilm(self, film_settings):
 
         # Open file to save the channel powers at each frame.
@@ -321,6 +324,7 @@ class IlluminationView(halDialog.HalDialog):
                 self.restoreConstantOnStates()
                 raise
             
+    @acquisitionTiming.timed("illumination stopFilm")
     def stopFilm(self):
 
         self.restoreConstantOnStates()

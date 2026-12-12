@@ -14,6 +14,7 @@ from collections import deque
 from PyQt5 import QtCore, QtWidgets
 
 import storm_control.sc_library.halExceptions as halExceptions
+from storm_control.sc_library import acquisitionTiming
 
 import storm_control.hal4000.halLib.halMessage as halMessage
 import storm_control.hal4000.halLib.halMessageBox as halMessageBox
@@ -44,7 +45,8 @@ def runWorkerTask(module, message, task, job_time_ms = None):
     message.incRefCount()
     ct_task = HalWorker(job_time_ms = job_time_ms,
                         message = message,
-                        task = task)
+                        task = task,
+                        module_name = getattr(module, "module_name", ""))
     ct_task.hwsignaler.workerDone.connect(module.handleWorkerDone)
     ct_task.hwsignaler.workerError.connect(module.handleWorkerError)
     ct_task.hwsignaler.workerStarted.connect(module.handleWorkerStarted)
@@ -55,6 +57,7 @@ def runWorkerTask(module, message, task, job_time_ms = None):
     module.worker = ct_task
 
     # Run worker.
+    ct_task.timing_queued = acquisitionTiming.mark()
     threadpool.start(ct_task)
 
 
@@ -77,12 +80,15 @@ class HalWorker(QtCore.QRunnable):
     Set a timeout for the worker by using a value for job_time_ms 
     that is greater than 0.
     """
-    def __init__(self, job_time_ms = -1, message = None, task = None, **kwds):
+    def __init__(self, job_time_ms = -1, message = None, task = None, module_name="", **kwds):
         super().__init__(**kwds)
         self.job_time_ms = job_time_ms
         self.message = message
         self.task = task
         self.task_complete = False
+        self.module_name = module_name
+        self.timing_queued = None
+        self.timing_finished = None
             
         self.hwsignaler = HalWorkerSignaler()
 
@@ -90,16 +96,21 @@ class HalWorker(QtCore.QRunnable):
         return self.task_complete
     
     def run(self):
+        fields = acquisitionTiming.hal_fields(self.message)
+        fields.update(module=self.module_name, function=acquisitionTiming.function_name(self.task))
+        acquisitionTiming.duration("HAL worker queue", self.timing_queued, **fields)
         self.hwsignaler.workerStarted.emit(self.message,
                                            self.job_time_ms)
         
         try:
-            self.task()
+            with acquisitionTiming.span("HAL worker task", **fields):
+                self.task()
         except Exception as exception:
             self.hwsignaler.workerError.emit(self.message,
                                              exception,
                                              traceback.format_exc())
         finally:
+            self.timing_finished = acquisitionTiming.mark()
             self.task_complete = True
             
         self.hwsignaler.workerDone.emit(self.message)
@@ -136,6 +147,7 @@ class HalModule(QtCore.QObject):
         self.module_name = module_name
 
         self.queued_messages = deque()
+        self._timing_queued = {}
         self.worker = None
 
         # Timer for workers.
@@ -214,6 +226,8 @@ class HalModule(QtCore.QObject):
         """
         # Use a queue and timer so that core doesn't
         # get hung up sending messages.
+        if acquisitionTiming.enabled():
+            self._timing_queued[message.m_id] = acquisitionTiming.mark()
         self.queued_messages.append(message)
 
         # Only start the timer if we have exactly one message and
@@ -251,6 +265,9 @@ class HalModule(QtCore.QObject):
         """
         You probably don't want to override this..
         """
+        if self.worker is not None:
+            acquisitionTiming.duration("HAL worker completion delivery", getattr(self.worker, "timing_finished", None),
+                                       module=self.module_name, **acquisitionTiming.hal_fields(message))
         message.decRefCount(name = self.module_name)
 
         # Log when the worker finished.
@@ -318,6 +335,12 @@ class HalModule(QtCore.QObject):
         """
         # Get the next message from the queue.
         message = self.queued_messages.popleft()
+        fields = acquisitionTiming.hal_fields(message)
+        fields.update(module=self.module_name,
+                      function=acquisitionTiming.function_name(self.processMessage))
+        acquisitionTiming.duration("HAL module queue",
+                                   self._timing_queued.pop(message.m_id, None), **fields)
+        started = acquisitionTiming.mark()
 
         try:
             self.processMessage(message)
@@ -326,6 +349,8 @@ class HalModule(QtCore.QObject):
                                                         message = str(exception),
                                                         m_exception = exception,
                                                         stack_trace = traceback.format_exc()))
+        finally:
+            acquisitionTiming.duration("HAL module handler", started, **fields)
         message.decRefCount(name = self.module_name)
 
         # Check if this is being handled by a worker. If it is then we

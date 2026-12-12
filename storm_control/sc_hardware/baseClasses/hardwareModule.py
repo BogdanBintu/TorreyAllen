@@ -13,6 +13,7 @@ import time
 from PyQt5 import QtCore
 
 import storm_control.sc_library.halExceptions as halExceptions
+from storm_control.sc_library import acquisitionTiming
 
 import storm_control.hal4000.halLib.halFunctionality as halFunctionality
 import storm_control.hal4000.halLib.halMessage as halMessage
@@ -55,16 +56,19 @@ class HardwareWorker(QtCore.QRunnable):
     Note: These are all run with setAutoDelete(False) as it appears
           problematic to have Qt do the memory management.
     """
-    def __init__(self, task = None, args = [], **kwds):
+    def __init__(self, task = None, args = [], timing_fields=None, **kwds):
         super().__init__(**kwds)
         self.args = args
         self.task = task
         self.task_complete = False
+        self.timing_fields = timing_fields or {}
+        self.timing_queued = None
 
     def isFinished(self):
         return self.task_complete
         
     def run(self):
+        acquisitionTiming.duration("hardware worker queue", self.timing_queued, **self.timing_fields)
         self.task(*self.args)
         self.task_complete = True
 
@@ -166,8 +170,11 @@ class BufferedFunctionality(HardwareFunctionality):
         """
         self.jobStarted.emit()
         self.busy = True
-        self.device_mutex.lock()
-        retv = task(*args)
+        fields = dict(functionality=type(self).__name__, function=acquisitionTiming.function_name(task))
+        with acquisitionTiming.span("hardware mutex wait", **fields):
+            self.device_mutex.lock()
+        with acquisitionTiming.span("hardware task", **fields):
+            retv = task(*args)
         self.device_mutex.unlock()
         self.busy = False
         self.jobDone.emit()
@@ -176,7 +183,9 @@ class BufferedFunctionality(HardwareFunctionality):
 
     def start(self, task, args, ret_signal):
         hw = HardwareWorker(task = self.run,
-                            args = [task, args, ret_signal])
+                            args = [task, args, ret_signal],
+                            timing_fields=dict(functionality=type(self).__name__,
+                                               function=acquisitionTiming.function_name(task)))
         self.startWorker(hw)
 
     def startWorker(self, worker):
@@ -191,6 +200,7 @@ class BufferedFunctionality(HardwareFunctionality):
         worker.setAutoDelete(False)
         self.workers.append(worker)
         
+        worker.timing_queued = acquisitionTiming.mark()
         getThreadPool().start(worker)
         
     def wait(self):

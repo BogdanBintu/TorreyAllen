@@ -12,6 +12,7 @@ from PyQt5 import QtCore
 import storm_control.sc_library.halExceptions as halExceptions
 import storm_control.sc_library.tcpMessage as tcpMessage
 import storm_control.sc_library.tcpServer as tcpServer
+from storm_control.sc_library import acquisitionTiming
 
 import storm_control.hal4000.film.filmRequest as filmRequest
 import storm_control.hal4000.halLib.halMessage as halMessage
@@ -403,6 +404,7 @@ class Controller(QtCore.QObject):
     def handleLostConnection(self):
         self.gotConnection.emit(False)
 
+    @acquisitionTiming.timed("HAL TCP dispatch", fields=lambda self, tcp_message: acquisitionTiming.tcp_fields(tcp_message))
     def handleMessageReceived(self, tcp_message):
         """
         TCP message handling.

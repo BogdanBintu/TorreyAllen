@@ -11,6 +11,7 @@ from PyQt5 import QtCore
 
 import storm_control.sc_library.halExceptions as halExceptions
 import storm_control.sc_library.parameters as params
+from storm_control.sc_library import acquisitionTiming
 
 import storm_control.hal4000.halLib.halMessage as halMessage
 
@@ -121,9 +122,11 @@ class TigerStageFunctionality(stageModule.StageFunctionalityNF):
         self.update_timer.stop()
         self.isMoving.emit(True)
 
+    @acquisitionTiming.timed("Tiger XY feedback move", fields=lambda self, x, y: dict(x=x, y=y))
     def moveWithFeedback(self, x, y):
         """Called only in a hardware worker; serialize all controller access."""
-        self.device_mutex.lock()
+        with acquisitionTiming.span("Tiger XY mutex wait"):
+            self.device_mutex.lock()
         try:
             return self.stage.moveXYAndWait(x, y, **self.move_wait_settings)
         finally:
@@ -291,11 +294,17 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
         self.focus_move_pending = True
         maximum_step = self.calibrated_focus_maximum_step if calibrated else self.focus_maximum_step
         step = math.copysign(min(abs(z_delta), maximum_step), z_delta)
+        acquisitionTiming.event("focus correction requested", step_um=step,
+                                calibrated=calibrated, generation=generation,
+                                reference_z=reference_z, current_z=self.z_position)
         self.mustRun(task=self.applyFocusCorrection,
                      args=[step, generation, reference_z],
                      ret_signal=self.zStagePosition)
         return True
 
+    @acquisitionTiming.timed("Tiger focus correction",
+                             fields=lambda self, step, generation, reference_z=None:
+                             dict(step_um=step, generation=generation, reference_z=reference_z))
     def applyFocusCorrection(self, step, generation, reference_z=None):
         """Run under the shared Tiger mutex. Use a measured, settled Z position."""
         target = None
@@ -338,6 +347,9 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
             if move_requested:
                 self.invalidateFocusSample(correction=True)
             self.focus_move_pending = False
+        acquisitionTiming.event("focus correction result", target_z=target,
+                                actual_z=self.z_position, moved=move_requested,
+                                failed=self.focus_move_failed)
         return self.z_position
 
     def invalidateEncoderRange(self):
@@ -401,6 +413,8 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
                      args=[z_pos, self.focus_sample_generation],
                      ret_signal=self.focusSearchPosition)
 
+    @acquisitionTiming.timed("Tiger focus search move",
+                             fields=lambda self, z_pos, generation: dict(z=z_pos, generation=generation))
     def readOrMoveFocusSearchZ(self, z_pos, generation):
         """Read or move Z in the hardware worker with the Tiger mutex held."""
         if (not self.running or not (self.focus_lock_active or self.calibration_scan_active) or
@@ -426,6 +440,7 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
             logger.exception("Motorized Z focus search failed")
             return None, "Motorized Z focus search failed. {}".format(error)
 
+    @acquisitionTiming.timed("Tiger positioning speed and move")
     def moveAtPositioningSpeed(self, move):
         """Caller holds the Tiger mutex while changing speeds and moving."""
         scan = self.encoder_scan
@@ -614,9 +629,12 @@ class TigerController(stageModule.StageModule):
                 self.controller.shutDown()
 
     def runEncoderTask(self, task):
-        self.controller_mutex.lock()
+        fields = dict(function=acquisitionTiming.function_name(task))
+        with acquisitionTiming.span("Tiger encoder mutex wait", **fields):
+            self.controller_mutex.lock()
         try:
-            return task()
+            with acquisitionTiming.span("Tiger encoder task", **fields):
+                return task()
         finally:
             self.controller_mutex.unlock()
 
@@ -658,6 +676,7 @@ class TigerController(stageModule.StageModule):
                 timer.start()
         self.encoder_polling_timers = []
 
+    @acquisitionTiming.timed("Tiger prepare encoder film")
     def prepareEncoderFilm(self, run_shutters):
         if self.stage_functionality is not None:
             # StageModule.startFilm normally disables X, Y AND Z motors.
@@ -665,6 +684,8 @@ class TigerController(stageModule.StageModule):
         if run_shutters:
             self.startLED()
 
+    @acquisitionTiming.timed("Tiger start encoder scan",
+                             fields=lambda self: dict(reuse=self.encoder_reuse_setup))
     def startEncoderScan(self):
         fn = self.z_stage_fn
         focus_z = None
@@ -680,6 +701,8 @@ class TigerController(stageModule.StageModule):
             if self.encoder_scan.scan_started:
                 self.encoder_focus_z = focus_z
 
+    @acquisitionTiming.timed("Tiger restore focus Z",
+                             fields=lambda self: dict(raw_target_z=self.encoder_focus_z))
     def restoreEncoderFocusZ(self):
         focus_z = self.encoder_focus_z
         if focus_z is None:
@@ -705,6 +728,7 @@ class TigerController(stageModule.StageModule):
                 error_um, -focus_z, actual_z, tolerance)
         self.encoder_focus_z = None
 
+    @acquisitionTiming.timed("Tiger stop encoder film")
     def stopEncoderFilm(self):
         try:
             self.runEncoderTask(self.restoreEncoderFocusZ)
@@ -961,9 +985,12 @@ class TigerController(stageModule.StageModule):
         finally:
             self.controller_mutex.unlock()
 
+    @acquisitionTiming.timed("Tiger XYZ feedback move",
+                             fields=lambda self, x, y, raw_z: dict(x=x, y=y, raw_z=raw_z))
     def moveXYZWithFeedback(self, x, y, raw_z):
         """Worker only: preserve encoder speed and invalidate the old Z range."""
-        self.controller_mutex.lock()
+        with acquisitionTiming.span("Tiger XYZ mutex wait"):
+            self.controller_mutex.lock()
         try:
             self.z_stage_fn.invalidateEncoderRange()
             pos = self.z_stage_fn.moveAtPositioningSpeed(lambda: self.controller.moveXYZAndWait(

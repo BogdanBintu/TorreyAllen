@@ -11,6 +11,7 @@ from xml.etree import ElementTree
 from PyQt5 import QtCore, QtGui, QtWidgets
 
 import storm_control.dave.daveActions as daveActions
+from storm_control.sc_library import acquisitionTiming
 
 
 DaveActionType = QtGui.QStandardItem.UserType
@@ -188,6 +189,7 @@ class DaveCommandTreeViewer(QtWidgets.QTreeView):
     #
     # @return The next DaveActionStandardItem or None if there are no more items.
     #
+    @acquisitionTiming.timed()
     def getNextItem(self, skip_invalid = True):
         if self.aborted:
             self.aborted = False
@@ -213,6 +215,7 @@ class DaveCommandTreeViewer(QtWidgets.QTreeView):
     #
     # @return The estimated time left in the experiment.
     #
+    @acquisitionTiming.timed()
     def getRemainingTime(self):
         if self.dv_model is not None:
             return self.dv_model.getRemainingTime(self.dv_model.getCurrentIndex())
@@ -346,6 +349,7 @@ class DaveCommandTreeViewer(QtWidgets.QTreeView):
     #
     # Update the viewport.
     #
+    @acquisitionTiming.timed()
     def viewportUpdate(self):
         item = self.dv_model.getCurrentItem()
         self.scrollTo(self.dv_model.indexFromItem(item))
@@ -444,6 +448,7 @@ class DaveStandardItemModel(QtGui.QStandardItemModel):
     #
     # @return The next DaveActionStandardItem or none if there are no more items.
     #
+    @acquisitionTiming.timed()
     def getNextItem(self, skip_invalid):
         self.dave_action_index += 1
 
@@ -470,6 +475,7 @@ class DaveStandardItemModel(QtGui.QStandardItemModel):
     #
     # @return An estimate of how much time is left in the run.
     #
+    @acquisitionTiming.timed()
     def getRemainingTime(self, start = 0):
         est_time = 0
         i = start

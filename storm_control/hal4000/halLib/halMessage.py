@@ -13,6 +13,7 @@ from PyQt5 import QtCore
 import storm_control.sc_library.halExceptions as halExceptions
 import storm_control.sc_library.hdebug as hdebug
 import storm_control.sc_library.parameters as params
+from storm_control.sc_library import acquisitionTiming
 
 import storm_control.hal4000.halLib.halFunctionality as halFunctionality
 
@@ -297,13 +298,18 @@ class HalMessage(QtCore.QObject):
             hdebug.logText(",".join(["handled by", str(self.m_id), str(name), self.m_type]))
             
         self.ref_count -= 1
+        acquisitionTiming.event("HAL module acknowledged", module=name, refs=self.ref_count,
+                                **acquisitionTiming.hal_fields(self))
         if (self.ref_count == 0):
             self.processed.emit(self)
 
     def finalize(self):
 
         if self.finalizer is not None:
-            self.finalizer()
+            with acquisitionTiming.span("HAL message finalizer",
+                                        function=acquisitionTiming.function_name(self.finalizer),
+                                        **acquisitionTiming.hal_fields(self)):
+                self.finalizer()
 
         # Log when message was processed
         self.logEvent("processed")
@@ -354,6 +360,7 @@ class HalMessage(QtCore.QObject):
 
     def logEvent(self, event_name):
         hdebug.logText(",".join([event_name, str(self.m_id), self.source.module_name, self.m_type]))
+        acquisitionTiming.event("HAL message " + event_name, **acquisitionTiming.hal_fields(self))
 
 #    def refCountIsZero(self):
 #        return (self.ref_count == 0)

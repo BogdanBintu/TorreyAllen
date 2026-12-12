@@ -25,6 +25,7 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 
 # Debugging
 import storm_control.sc_library.hdebug as hdebug
+from storm_control.sc_library import acquisitionTiming
 
 # General
 import storm_control.dave.notifications as notifications
@@ -61,6 +62,7 @@ class CommandEngine(QtCore.QObject):
 
         # Set defaults
         self.command = None
+        self._timing_action = None
         
         self.test_mode = False
         
@@ -80,6 +82,8 @@ class CommandEngine(QtCore.QObject):
     #
     @hdebug.debug
     def abort(self):
+        if self._timing_action is not None:
+            self.finishActionTiming(self.command.getMessage(), "aborted")
         self.command.abort()
 
     ## startCommand
@@ -91,33 +95,57 @@ class CommandEngine(QtCore.QObject):
     #
     def startCommand(self, command, test_mode = False):
         self.command = command
+        token = None
+        if acquisitionTiming.enabled():
+            fields = acquisitionTiming.tcp_fields(command.getMessage())
+            fields.update(action=type(command).__name__, test=bool(test_mode))
+            token = acquisitionTiming.begin("Dave action", **fields)
+        self._timing_action = token
         
         # Connect signals.
         self.command.complete_signal.connect(self.handleActionComplete)
         self.command.error_signal.connect(self.handleErrorSignal)
         self.command.warning_signal.connect(self.handleWarningSignal)
         
-        # Start command.
-        if (self.command.getActionType() == "hal"):
-            self.command.start(self.HALClient, test_mode)
-        elif (self.command.getActionType() == "kilroy"):
-            self.command.start(self.kilroyClient, test_mode)
-        elif (self.command.getActionType() == "dave"):
-            self.dave_action.emit(self.command.getMessage())
-        elif (self.command.getActionType() == "NA"):
-            self.command.start(False, test_mode)
-        else:
-            raise Exception("No TCPClient for " + self.command.getActionType())
+        # Start command. Some local actions complete synchronously and can
+        # start the next action before this call returns.
+        try:
+            if (self.command.getActionType() == "hal"):
+                self.command.start(self.HALClient, test_mode)
+            elif (self.command.getActionType() == "kilroy"):
+                self.command.start(self.kilroyClient, test_mode)
+            elif (self.command.getActionType() == "dave"):
+                self.dave_action.emit(self.command.getMessage())
+            elif (self.command.getActionType() == "NA"):
+                self.command.start(False, test_mode)
+            else:
+                raise Exception("No TCPClient for " + self.command.getActionType())
+        except BaseException as error:
+            if self._timing_action is token:
+                self._timing_action = None
+                acquisitionTiming.end(token, outcome="exception", exception=type(error).__name__)
+            raise
+
+    def finishActionTiming(self, message, outcome):
+        token, self._timing_action = self._timing_action, None
+        if token is not None:
+            fields = acquisitionTiming.tcp_fields(message)
+            acquisitionTiming.end(token, outcome=outcome,
+                                  reply_id=fields.get("tcp_id"),
+                                  tcp_error=fields.get("tcp_error"),
+                                  focus_status=fields.get("focus_status"))
 
     ## handleActionComplete
     #
     # Handle the completion of the previous action
     #
     def handleActionComplete(self, message):
-        self.command.cleanUp()
-        self.command.complete_signal.disconnect()
-        self.command.error_signal.disconnect()
-        self.command.warning_signal.disconnect()
+        with acquisitionTiming.span("Dave action cleanup", action=type(self.command).__name__):
+            self.command.cleanUp()
+            self.command.complete_signal.disconnect()
+            self.command.error_signal.disconnect()
+            self.command.warning_signal.disconnect()
+        self.finishActionTiming(message, "ok")
 
         # Configure the command engine to pause after completion of the command sequence
         if self.command.shouldPause() and not message.isTest():
@@ -131,6 +159,7 @@ class CommandEngine(QtCore.QObject):
     # Handle an error signal
     #
     def handleErrorSignal(self, message):
+        self.finishActionTiming(message, "error")
         self.problem.emit(message)
         self.handleActionComplete(message)
 
@@ -139,6 +168,7 @@ class CommandEngine(QtCore.QObject):
     # Handle a warning signal
     #
     def handleWarningSignal(self, message):
+        self.finishActionTiming(message, "warning")
         self.warning.emit(message)
         self.handleActionComplete(message)
 
@@ -411,6 +441,7 @@ class Dave(QtWidgets.QMainWindow):
     # Handles completion of the current command engine.  
     #
     @hdebug.debug
+    @acquisitionTiming.timed("Dave.handleDone")
     def handleDone(self):
         # Handle updating usage information if in test mode
         if self.test_mode:
@@ -426,8 +457,9 @@ class Dave(QtWidgets.QMainWindow):
             problems = []
             for filename in (r'C:\Data\errorDAQ.txt', r'C:\Data\errorStage.txt'):
                 try:
-                    with open(filename, 'r') as handle:
-                        value = handle.read().strip()
+                    with acquisitionTiming.span("Dave legacy error-file read", filename=filename):
+                        with open(filename, 'r') as handle:
+                            value = handle.read().strip()
                 except FileNotFoundError:
                     continue
                 except OSError as error:
@@ -859,6 +891,7 @@ class Dave(QtWidgets.QMainWindow):
     #
     # Update the GUI.
     #
+    @acquisitionTiming.timed()
     def updateRunStatusDisplay(self):
         self.ui.progressBar.setValue(self.ui.commandSequenceTreeView.getCurrentIndex())
         
@@ -910,6 +943,7 @@ class Dave(QtWidgets.QMainWindow):
 
 
 if __name__ == "__main__":
+    acquisitionTiming.configure("Dave")
     app = QtWidgets.QApplication(sys.argv)
     if (len(sys.argv) == 2):
         parameters = params.parameters(sys.argv[1])

@@ -1,0 +1,76 @@
+# Detailed Dave/HAL acquisition profiling
+
+This update adds optional timing only. It does not change motion, focus-lock
+thresholds, encoder scan reuse, camera triggering, image saving, or Dave's
+sequence. The existing HAL console timing still works.
+
+1. Close normal HAL and Dave and apply the patch to your TorreyAllen checkout.
+2. Launch `bats/Hal-DetailedTiming.bat`, then `bats/Dave-DetailedTiming.bat`.
+   These use the same merfishpp environment and IR hardware configuration as
+   the standard launchers. They write separate, timestamped HAL and Dave
+   JSONL traces in `C:\Data\AcquisitionTiming` (local disk, not the data share).
+3. Load your usual acquisition preset and a short sequence of 5–10 FOVs.
+   Preserve the same Live Mode state, focus parameters, and reuse_encoder_scan
+   flag for this initial measurement. Include some nearby positions and any
+   representative long move. Run the real sequence, not only validation.
+4. Allow the final movie to finish. The traces are line-buffered; they can be
+   analyzed before quitting the applications.
+5. From Anaconda Prompt:
+
+```bat
+cd /d C:\TorreyAllen
+python -m storm_control.sc_library.analyzeAcquisitionTiming C:\Data\AcquisitionTiming
+```
+
+The analyzer selects the newest HAL and Dave trace by default and prints
+their filenames. Use `--hal PATH --dave PATH` to select a different matching
+pair, or `--output PATH` for a different report directory.
+
+Send the two selected JSONL files and/or the generated reports:
+
+- `fov_timing.csv`: one row per ended Dave Take Movie action (including
+  errors and aborts). Validation commands and actions still in progress when
+  the trace ends are excluded. It includes XY
+  distance, move and focus durations, camera/writer startup and shutdown
+  phases, encoder start/stop/return, and the gap from the previous movie.
+- `function_timing.csv`: number of calls, median, p95, maximum and summed
+  wall-clock durations by function/worker/module/serial or HTTP operation.
+- `hal_message_timing.csv`: HAL message queuing and dispatch lifetimes.
+  This helps identify synchronization barriers and delayed acknowledgements.
+
+## Interpreting the times
+
+The primary per-movie partition is:
+
+| Field | Meaning |
+| --- | --- |
+| move_stage_ms | Dave request to completed stage-move reply |
+| focus_check_ms | Dave focus confirmation, including any recovery search |
+| other_pre_movie_ms | Remaining time since previous movie reply before this movie request, including Dave bookkeeping, other actions and any operator pause |
+| movie_startup_ms | Dave Take Movie request to first delivered time-base frame |
+| first_to_last_frame_ms | Interval between delivered first and last time-base frames (39 intervals for 40 frames) |
+| movie_teardown_ms | Last delivered frame to completed Dave movie reply |
+| previous_last_to_first_ms | Gap from previous last frame to this first frame |
+| previous_first_to_first_ms | Full start-to-start FOV cycle |
+
+Other columns break down the startup and teardown phases. Blank values mean
+the corresponding marker was not observed, not that the operation took zero
+time. HAL and Dave must run on the same PC for the cross-process wall-clock
+alignment. Individual local timings use a monotonic clock. Do not sum the
+function rows to infer total cycle time: workers overlap, and nested functions
+are inclusive. Use the per-FOV boundaries and message/worker trace to find
+what actually blocks the next step.
+
+The detailed log includes every HAL message handler and hardware worker,
+mutex waits, TCP actions, focus polls and moves, ASI serial commands,
+camera SDK start/stop, illumination HTTP calls, writer creation, Zarr batch
+appends, slow per-frame queue/encoding operations (at least 5 ms), and writer
+join/close. It intentionally does not instrument every trivial Python helper
+or every IR frame fitting function, which would distort acquisition timing.
+
+## Turn profiling off
+
+Launch the normal `Hal-Microscope.bat` and `Dave-Automation.bat` after closing
+the profiling instances. Or, before launching either process, set
+`HAL_ACQUISITION_TIMING=0`. The trace directory is only used with timing on.
+Do not leave detailed profiling enabled during long production scans.

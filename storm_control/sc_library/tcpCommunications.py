@@ -12,6 +12,7 @@ Hazen 05/14
 from PyQt5 import QtCore, QtNetwork
 
 from storm_control.sc_library.tcpMessage import TCPMessage
+from storm_control.sc_library import acquisitionTiming
 
 
 class TCPCommunicationsMixin(object):
@@ -65,6 +66,8 @@ class TCPCommunicationsMixin(object):
 
         # Create message.
         message = TCPMessage.fromJSON(message_str)
+        acquisitionTiming.event("TCP receive", peer=self.server_name, port=self.port,
+                                **acquisitionTiming.tcp_fields(message))
         if self.verbose:
             print("Received: \n" + str(message))
 
@@ -88,8 +91,11 @@ class TCPCommunicationsMixin(object):
         """
         if self.isConnected():
             message_str = message.toJSON() + "\n"
-            self.socket.write(message_str.encode(self.encoding))
-            self.socket.flush()
+            fields = acquisitionTiming.tcp_fields(message)
+            acquisitionTiming.event("TCP send", peer=self.server_name, port=self.port, **fields)
+            with acquisitionTiming.span("TCP socket send", peer=self.server_name, port=self.port, **fields):
+                self.socket.write(message_str.encode(self.encoding))
+                self.socket.flush()
             if self.verbose:
                 print("Sent: \n" + str(message))
         else:

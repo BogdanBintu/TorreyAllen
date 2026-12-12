@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import math
 import re
 import time
+from storm_control.sc_library import acquisitionTiming
 
 
 class EncoderScanError(RuntimeError):
@@ -106,6 +107,12 @@ class TigerEncoderScan:
             raise EncoderScanError("Cannot parse ASI scan state: " + response)
         return match.group(1)
 
+    @acquisitionTiming.timed("ASI encoder scan setup and start",
+                             fields=lambda self, reuse_setup=False: dict(
+                                 reuse=reuse_setup, fps=self.settings.fps,
+                                 travel_um=self.settings.travel_distance_um,
+                                 step_um=self.settings.step_size_um,
+                                 start_offset_um=self.settings.start_offset_um))
     def start_scan(self, reuse_setup=False):
         """Start a scan, optionally reusing the last absolute SCANR range.
 
@@ -144,7 +151,9 @@ class TigerEncoderScan:
         # Mark before sending: even a missing acknowledgment can mean motion began.
         self.scan_started = True
         self.command("2SCAN")
+        acquisitionTiming.event("ASI encoder start acknowledged")
 
+    @acquisitionTiming.timed("ASI encoder stop and idle wait")
     def stop_scan(self, timeout=5.0):
         if not self.scan_started:
             return

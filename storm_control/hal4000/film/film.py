@@ -124,6 +124,7 @@ class FilmBox(QtWidgets.QGroupBox):
             name += "_" + self.parameters.get("extension")
         return name
 
+    @acquisitionTiming.timed("FilmBox.getFilmSettings")
     def getFilmSettings(self, film_request):
             
         if film_request.isTCPRequest():
@@ -440,9 +441,10 @@ class Film(halModule.HalModule):
         self.number_frames = frame_number + 1
 
         if frame_number == 0:
-            acquisitionTiming.event("first time-base frame", movie=self.film_settings.getBasename())
+            acquisitionTiming.event("first time-base frame", movie=self.film_settings.getBasename(), frame=1)
         if self.film_settings.isFixedLength() and self.number_frames == self.film_settings.getFilmLength():
-            acquisitionTiming.event("last time-base frame", movie=self.film_settings.getBasename())
+            acquisitionTiming.event("last time-base frame", movie=self.film_settings.getBasename(),
+                                    frame=self.number_frames)
 
         # Update display of the number of frames.
         self.view.updateFrames(self.number_frames)
@@ -669,6 +671,7 @@ class Film(halModule.HalModule):
         self.sendMessage(halMessage.HalMessage(m_type = "start camera",
                                                data = {"master" : True}))
 
+    @acquisitionTiming.timed("Film.startFilmingLevel1")
     def startFilmingLevel1(self, film_settings):
         """
         First, tell the cameras to stop.
@@ -683,6 +686,7 @@ class Film(halModule.HalModule):
 
         self.stopCameras()
 
+    @acquisitionTiming.timed("Film.startFilmingLevel2")
     def startFilmingLevel2(self):
         """
         Then once all the cameras are stopped configure the imagewriters 
@@ -732,6 +736,7 @@ class Film(halModule.HalModule):
                                                data = {"master" : False},
                                                finalizer = self.handleStopCamera))
 
+    @acquisitionTiming.timed("Film.stopFilmingLevel1")
     def stopFilmingLevel1(self):
         """
         Tell the cameras to stop, then wait until we get the
@@ -750,6 +755,7 @@ class Film(halModule.HalModule):
         self.film_state = "stop"
         self.stopCameras()
 
+    @acquisitionTiming.timed("Film.stopFilmingLevel2")
     def stopFilmingLevel2(self):
         """
         Once all the cameras/feeds have stopped close the imagewriters
@@ -763,6 +769,7 @@ class Film(halModule.HalModule):
         # ~10ms and try again.
         for writer in self.writers:
             if not writer.isStopped():
+                acquisitionTiming.event("waiting for writer stopped signal", filename=writer.filename)
                 self.writers_stopped_timer.start()
                 return
 

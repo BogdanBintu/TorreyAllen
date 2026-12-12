@@ -31,6 +31,7 @@ import storm_control.sc_library.halExceptions as halExceptions
 import storm_control.sc_library.hdebug as hdebug
 import storm_control.sc_library.hgit as hgit
 import storm_control.sc_library.parameters as params
+from storm_control.sc_library import acquisitionTiming
 
 import storm_control.hal4000.halLib.halDialog as halDialog
 import storm_control.hal4000.halLib.halMessage as halMessage
@@ -605,6 +606,7 @@ class HalCore(QtCore.QObject):
         # Start the message timer, if it is not already running.
         self.startMessageTimer()
 
+    @acquisitionTiming.timed("HAL core finalization", fields=lambda self, message: acquisitionTiming.hal_fields(message))
     def handleProcessed(self, message):
         """
         Removes a processed message from the queue of sent messages
@@ -643,7 +645,9 @@ class HalCore(QtCore.QObject):
                 halMessage.validateResponse(validator, message, response)
 
         # Notify the sender of any responses to the message.
-        message.getSource().handleResponses(message)
+        with acquisitionTiming.span("HAL response handler", module=message.getSourceName(),
+                                    **acquisitionTiming.hal_fields(message)):
+            message.getSource().handleResponses(message)
 
         # Print a warning if the message was 'get functionality'
         # and there were no responses.
@@ -675,6 +679,12 @@ class HalCore(QtCore.QObject):
             # pending messages then push it back into the queue.
             #
             if cur_message.sync and (len(self.sent_messages) > 0):
+                if acquisitionTiming.enabled() and getattr(cur_message, "_timing_sync_wait", None) is None:
+                    cur_message._timing_sync_wait = acquisitionTiming.mark()
+                    acquisitionTiming.event("HAL sync waiting",
+                                            pending=[{"id": m.m_id, "type": m.m_type, "refs": m.getRefCount()}
+                                                     for m in self.sent_messages],
+                                            **acquisitionTiming.hal_fields(cur_message))
                 print("> waiting for the following to be processed:")
                 for message in self.sent_messages:
                     text = "  '" + message.m_type + "' from " + message.getSourceName() + ", "
@@ -687,6 +697,8 @@ class HalCore(QtCore.QObject):
             # Otherwise process the message.
             #
             else:
+                acquisitionTiming.duration("HAL sync wait", getattr(cur_message, "_timing_sync_wait", None),
+                                           **acquisitionTiming.hal_fields(cur_message))
                 print(cur_message.source.module_name + " '" + cur_message.m_type + "'")
 
                 # Check for "closeEvent" message from the main window.
@@ -697,7 +709,8 @@ class HalCore(QtCore.QObject):
                 else:
                     # Check for "sync" message, these don't actually get sent.
                     if cur_message.isType("sync"):
-                        pass
+                        if acquisitionTiming.enabled():
+                            cur_message.logEvent("sync reached")
 
                     # Otherwise send the message.
                     else:
@@ -720,6 +733,7 @@ class HalCore(QtCore.QObject):
 
 
 if (__name__ == "__main__"):
+    acquisitionTiming.configure("HAL")
 
     # Use both so that we can pass sys.argv to QApplication.
     import argparse
