@@ -201,6 +201,11 @@ class DaveCommandTreeViewer(QtWidgets.QTreeView):
                 self.viewportUpdate()
                 return dave_action_si
 
+    def peekNextItem(self):
+        if not self.aborted and self.dv_model is not None:
+            return self.dv_model.peekNextItem()
+        return None
+
     ## getNumberItems
     #
     # @return Then number of items in the model.
@@ -461,6 +466,14 @@ class DaveStandardItemModel(QtGui.QStandardItemModel):
             return None
         else:
             return self.dave_actions_cur[self.dave_action_index]
+
+    def peekNextItem(self):
+        """Read the next valid command without advancing the sequence."""
+        for index in range(self.dave_action_index + 1, len(self.dave_actions_cur)):
+            item = self.dave_actions_cur[index]
+            if item.isValid():
+                return item
+        return None
 
     ## getNumberItems
     #

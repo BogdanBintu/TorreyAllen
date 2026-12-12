@@ -93,8 +93,18 @@ class CommandEngine(QtCore.QObject):
     # @param command The command (DaveAction) to start.
     # @param test_mode (Optional) Run the command in test mode.
     #
-    def startCommand(self, command, test_mode = False):
+    def startCommand(self, command, test_mode = False, next_command=None):
         self.command = command
+        request = command.getMessage()
+        if request is not None and request.isType("Take Movie"):
+            upcoming = None if next_command is None else next_command.getMessage()
+            # An advisory hint, never a request to move before Dave's explicit
+            # next Move Stage arrives. Final movies and old/manual clients
+            # retain immediate focus return.
+            follows_xy = (not test_mode and not command.shouldPause() and
+                          upcoming is not None and upcoming.isType("Move Stage") and
+                          upcoming.getData("stage_z", -1.0) == -1.0)
+            request.addData("followed_by_xy_move", follows_xy)
         token = None
         if acquisitionTiming.enabled():
             fields = acquisitionTiming.tcp_fields(command.getMessage())
@@ -436,6 +446,13 @@ class Dave(QtWidgets.QMainWindow):
         else:
             pass
 
+    def startCurrentCommand(self):
+        tree = self.ui.commandSequenceTreeView
+        upcoming = tree.peekNextItem()
+        self.command_engine.startCommand(
+            tree.getCurrentItem().getDaveAction(), self.test_mode,
+            next_command=None if upcoming is None else upcoming.getDaveAction())
+
     ## handleDone
     #
     # Handles completion of the current command engine.  
@@ -516,8 +533,7 @@ class Dave(QtWidgets.QMainWindow):
 
             # Check for requested pause.
             if self.running: 
-                self.command_engine.startCommand(next_command.getDaveAction(), 
-                                                 self.test_mode)
+                self.startCurrentCommand()
             else: 
                 self.handlePause()
 
@@ -722,8 +738,7 @@ class Dave(QtWidgets.QMainWindow):
             self.ui.validateSequenceButton.setEnabled(False)
             self.running = True
             self.updateRunStatusDisplay()
-            self.command_engine.startCommand(self.ui.commandSequenceTreeView.getCurrentItem().getDaveAction(),
-                                             self.test_mode)
+            self.startCurrentCommand()
 
     ## handleSendTestEmail
     #
@@ -764,8 +779,7 @@ class Dave(QtWidgets.QMainWindow):
             self.ui.commandSequenceTreeView.setTestMode(True)
 
             # Send first command.
-            self.command_engine.startCommand(self.ui.commandSequenceTreeView.getCurrentItem().getDaveAction(),
-                                             self.test_mode)
+            self.startCurrentCommand()
 
         # Mark all commands as invalid
         else: 

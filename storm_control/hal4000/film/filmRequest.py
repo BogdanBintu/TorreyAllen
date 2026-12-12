@@ -14,6 +14,7 @@ class FilmRequest(object):
                  overwrite = False,
                  tcp_request = False,
                  reuse_encoder_scan = False,
+                 followed_by_xy_move = False,
                  **kwds):
         super().__init__(**kwds)
 
@@ -21,6 +22,7 @@ class FilmRequest(object):
         assert(isinstance(overwrite, bool))
         assert(isinstance(tcp_request, bool))
         assert(isinstance(reuse_encoder_scan, bool))
+        assert(isinstance(followed_by_xy_move, bool))
 
         # The basename to use, if this is None then film.film will figure
         # out what basename to use.
@@ -42,6 +44,7 @@ class FilmRequest(object):
 
         # Per-movie request to reuse the previous absolute encoder scan range.
         self.reuse_encoder_scan = reuse_encoder_scan
+        self.followed_by_xy_move = followed_by_xy_move
 
     def getBasename(self):
         return self.basename
@@ -60,6 +63,9 @@ class FilmRequest(object):
 
     def isTCPRequest(self):
         return self.tcp_request
+
+    def followedByXYMove(self):
+        return self.followed_by_xy_move
 
     def reuseEncoderScan(self):
         return self.reuse_encoder_scan

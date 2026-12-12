@@ -3,6 +3,8 @@
   <tiger_controller validate="True">
     <encoder_scan validate="True">
       <enabled type="boolean">True</enabled>
+      <!-- Enable only after checking combined XY/Z travel clearance. -->
+      <combine_focus_return_with_xy type="boolean">True</combine_focus_return_with_xy>
       <step_size_um type="float">0.3</step_size_um>
       <travel_distance_um type="float">12.0</travel_distance_um>
       <fps type="float">40.0</fps>

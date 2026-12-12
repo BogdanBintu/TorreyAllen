@@ -144,10 +144,13 @@ class Tiger(RS232.RS232):
                                     settle_time, tolerance)
 
     def moveXYZAndWait(self, x, y, z, poll_interval=0.020, timeout=10.0,
-                       settle_time=0.0, tolerance=0.5):
+                       settle_time=0.0, tolerance=0.5, check_z_tolerance=True,
+                       z_settle_time=0.0, z_first=False):
         """Move XY and motorized Z, then verify all three hardware positions."""
         return self._moveAxesAndWait({"X": x, "Y": y, "Z": z}, poll_interval,
-                                    timeout, settle_time, tolerance)
+                                    timeout, settle_time, tolerance,
+                                    check_z_tolerance=check_z_tolerance, z_settle_time=z_settle_time,
+                                    z_first=z_first)
 
     def moveZAndWait(self, z, poll_interval=0.020, timeout=2.0,
                      settle_time=0.080, tolerance=0.1, check_tolerance=True):
@@ -162,7 +165,8 @@ class Tiger(RS232.RS232):
             raise TigerMoveError("Tiger rejected {}: {!r}".format(description, reply))
 
     def _moveAxesAndWait(self, targets, poll_interval, timeout, settle_time, tolerance,
-                         wait_for_tolerance=False, check_tolerance=True):
+                         wait_for_tolerance=False, check_tolerance=True, check_z_tolerance=True,
+                         z_settle_time=0.0, z_first=False):
         """Caller holds the controller mutex for this entire worker task.
 
         RS axis? requires Tiger 2.8+. Do not query position during motion, or
@@ -170,22 +174,26 @@ class Tiger(RS232.RS232):
         """
         axes = tuple(targets)
         label = "".join(axes)
-        values = tuple(targets.values()) + (poll_interval, timeout, settle_time, tolerance)
+        values = tuple(targets.values()) + (poll_interval, timeout, settle_time, tolerance, z_settle_time)
         if not all(math.isfinite(value) for value in values):
             raise ValueError(label + " move settings must be finite")
-        if poll_interval <= 0 or timeout <= 0 or settle_time < 0 or tolerance < 0:
+        if poll_interval <= 0 or timeout <= 0 or settle_time < 0 or tolerance < 0 or z_settle_time < 0:
             raise ValueError("Invalid " + label + " move polling, timeout, settling or tolerance")
 
         with acquisitionTiming.span(label + " move and wait", **{axis.lower(): value for axis, value in targets.items()}):
             deadline = time.monotonic() + timeout
+            # Separate acknowledged commands work across Tiger cards. For
+            # deferred returns require an accepted Z command before starting
+            # XY; a rejected Z move must not leave XY traveling at scan-end Z.
+            if "Z" in targets and z_first:
+                self.checkMoveAck(self.zMoveTo(targets["Z"]), "motorized Z move")
             if "X" in targets:
                 self.checkMoveAck(self.goAbsolute(targets["X"], targets["Y"]), "XY move")
-            if "Z" in targets:
-                # Separate acknowledged commands work across Tiger cards. Z
-                # starts before status polling, so it overlaps the XY move.
+            if "Z" in targets and not z_first:
                 self.checkMoveAck(self.zMoveTo(targets["Z"]), "motorized Z move")
 
             idle_since = None
+            z_idle_since = None
             last_mismatch = None
             while time.monotonic() < deadline:
                 # Materialize every query: all() on a generator could skip Y/Z.
@@ -193,23 +201,33 @@ class Tiger(RS232.RS232):
                 now = time.monotonic()
                 if now >= deadline:
                     break
+                # Z can finish and settle while XY is still moving. Preserve
+                # its own settling interval instead of adding it after XY.
+                if "Z" in axes:
+                    if busy[axes.index("Z")]:
+                        z_idle_since = None
+                    elif z_idle_since is None:
+                        z_idle_since = now
                 if not any(busy):
                     if idle_since is None:
                         idle_since = now
-                    if now - idle_since >= settle_time:
+                    z_settled = "Z" not in axes or now - z_idle_since >= z_settle_time
+                    if now - idle_since >= settle_time and z_settled:
                         try:
                             pos = self.axesPositionStrict(axes)
                         except TigerPositionBusy:
                             # The recovery status check saw motion resume.
                             # Start a new idle interval before polling position.
                             idle_since = None
+                            z_idle_since = None
                             pos = None
                         if time.monotonic() >= deadline:
                             break
                         if pos is not None:
                             for axis, target in targets.items():
                                 actual = pos[axis.lower()]
-                                if check_tolerance and abs(actual - target) > tolerance:
+                                if (check_tolerance and (axis != "Z" or check_z_tolerance)
+                                        and abs(actual - target) > tolerance):
                                     last_mismatch = (axis, target, actual)
                                     break
                             else:

@@ -13,6 +13,7 @@ class FakeTiger:
         self.commands = []
         self.scan_state = "I"
         self.z_units = 10000.0
+        self.speed = 1.92
         self.fail_prefix = None
 
     def getStatus(self):
@@ -25,7 +26,9 @@ class FakeTiger:
         if command == "UM Z?":
             return ":A Z=10000"
         if command == "S Z?":
-            return ":A Z=1.92"
+            return ":A Z=" + str(self.speed)
+        if command.startswith("S Z="):
+            self.speed = float(command.split("=")[1])
         if command == "2SCAN X?":
             return ":A X=" + self.scan_state
         if command == "W Z":
@@ -52,22 +55,63 @@ class EncoderScanTests(unittest.TestCase):
         self.scan.stop_scan()
         self.controller.commands.clear()
 
+    def test_loading_preset_never_selects_scan_speed(self):
+        self.scan.apply_settings(replace(self.settings, fps=20.0))
+        self.assertEqual(self.controller.commands, [])
+        self.assertEqual(self.controller.speed, 1.92)
+
+    def test_configured_speed_restored_on_every_scan_stop(self):
+        self.scan.positioning_speed_mm_per_s = 1.0
+        self.controller.speed = 1.0
+        for reuse in (False, True):
+            self.scan.start_scan(reuse_setup=reuse)
+            self.assertEqual(self.controller.speed, 0.012)
+            self.assertNotIn("S Z?", self.controller.commands)
+            self.assertLess(self.controller.commands.index("S Z=0.012000"),
+                            self.controller.commands.index("2SCAN"))
+            self.scan.stop_scan()
+            self.assertEqual(self.controller.speed, 1.0)
+            self.assertIsNone(self.scan.original_speed)
+            self.controller.commands.clear()
+
+    def test_failed_prepare_restores_fast_speed_without_motion(self):
+        self.controller.fail_prefix = "2SCANR "
+        with self.assertRaises(EncoderScanError):
+            self.scan.start_scan()
+        self.assertEqual(self.controller.speed, 1.92)
+        self.assertIsNone(self.scan.original_speed)
+        self.assertFalse(self.scan.scan_started)
+        self.assertNotIn("2SCAN", self.controller.commands)
+
+    def test_restore_failure_remains_pending_until_acknowledged(self):
+        self.scan.start_scan()
+        self.controller.fail_prefix = "S Z=1.92"
+        with self.assertRaises(EncoderScanError):
+            self.scan.stop_scan()
+        self.assertFalse(self.scan.scan_started)
+        self.assertEqual(self.scan.original_speed, 1.92)
+        self.assertEqual(self.controller.speed, 0.012)
+        self.controller.fail_prefix = None
+        self.scan.stop_scan()
+        self.assertEqual(self.controller.speed, 1.92)
+        self.assertIsNone(self.scan.original_speed)
+
     def test_default_recomputes_absolute_range_for_each_movie(self):
         self.scan.start_scan()
         self.assertEqual(self.controller.commands, [
-            "2SCAN X?", "W Z", "2SCANR X=1.003000 Y=1.015000 Z=30", "2SCAN"])
+            "2SCAN X?", "S Z?", "S Z=0.012000", "W Z", "2SCANR X=1.003000 Y=1.015000 Z=30", "2SCAN"])
         self.finish_scan()
         self.controller.z_units = 20000.0
         self.scan.start_scan()
         self.assertEqual(self.controller.commands, [
-            "2SCAN X?", "W Z", "2SCANR X=2.003000 Y=2.015000 Z=30", "2SCAN"])
+            "2SCAN X?", "S Z?", "S Z=0.012000", "W Z", "2SCANR X=2.003000 Y=2.015000 Z=30", "2SCAN"])
 
     def test_reuse_keeps_original_absolute_range(self):
         self.scan.start_scan()
         self.finish_scan()
         self.controller.z_units = 20000.0
         self.scan.start_scan(reuse_setup=True)
-        self.assertEqual(self.controller.commands, ["2SCAN X?", "2SCAN"])
+        self.assertEqual(self.controller.commands, ["2SCAN X?", "S Z?", "S Z=0.012000", "2SCAN"])
 
     def test_cold_reuse_prepares_automatically(self):
         self.scan.start_scan(reuse_setup=True)
@@ -94,7 +138,7 @@ class EncoderScanTests(unittest.TestCase):
         self.scan.apply_settings(replace(self.settings))
         self.controller.commands.clear()
         self.scan.start_scan(reuse_setup=True)
-        self.assertEqual(self.controller.commands, ["2SCAN X?", "2SCAN"])
+        self.assertEqual(self.controller.commands, ["2SCAN X?", "S Z?", "S Z=0.012000", "2SCAN"])
 
     def test_disable_then_reenable_requires_fresh_preparation(self):
         self.scan.start_scan()
@@ -171,10 +215,10 @@ class EncoderScanTests(unittest.TestCase):
         self.scan.start_scan()
         self.controller.commands.clear()
         self.scan.stop_scan()
-        self.assertEqual(self.controller.commands, ["2SCAN X?", "2SCAN X=80", "2SCAN X?"])
+        self.assertEqual(self.controller.commands, ["2SCAN X?", "2SCAN X=80", "2SCAN X?", "S Z=1.920000"])
         self.controller.commands.clear()
         self.scan.start_scan(reuse_setup=True)
-        self.assertEqual(self.controller.commands, ["2SCAN X?", "2SCAN"])
+        self.assertEqual(self.controller.commands, ["2SCAN X?", "S Z?", "S Z=0.012000", "2SCAN"])
 
 
 if __name__ == "__main__":

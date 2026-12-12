@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="ISO-8859-1"?>
+<recipe>
+
+<command_sequence>
+
+
+
+   
+       <change_directory>E:\BigBrain2\test3_smFISH_set1</change_directory> 
+          <loop name = "Position Loop Zscan1" increment = "name"><item name = "Conv1"></item></loop>
+            
+
+</command_sequence>
+
+<item name = "Conv1">
+  <movie>
+    <name increment = "Yes">Conv_zscan1_</name>
+            <overwrite>True</overwrite>
+    <length>40</length>
+	<reuse_encoder_scan type="bool">False</reuse_encoder_scan>
+	<check_focus>
+	<num_focus_checks>50</num_focus_checks><focus_scan/>
+	<scan_range>200.0</scan_range>
+	<scan_step>150</scan_step>
+	</check_focus>
+    <variable_entry name = "Position Loop Zscan1"></variable_entry>
+	
+  </movie>
+</item>
+
+    <loop_variable name = "Position Loop Zscan1">
+   <file_path>pos_1.txt</file_path>
+</loop_variable>
+
+
+    </recipe>

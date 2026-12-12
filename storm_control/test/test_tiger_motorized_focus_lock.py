@@ -1,11 +1,12 @@
 """Motorized focus lock and encoder handoff without a microscope."""
 
 from pathlib import Path
+from dataclasses import replace
 import time
 import unittest
 from unittest import mock
 
-from PyQt5 import QtWidgets
+from PyQt5 import QtCore, QtWidgets
 
 from storm_control.hal4000.film import filmSettings
 from storm_control.hal4000.focusLock import focusLock, lockControl, lockModes
@@ -23,6 +24,9 @@ class FocusTiger(FakeTiger, tiger.Tiger):
         self.unit_to_um = 0.1
         self.um_to_unit = 10.0
         self.z_busy = False
+        self.xy_busy = False
+        self.xy_units = {"X": 0.0, "Y": 0.0}
+        self.xy_move_error_units = 0.0
         self.z_move_error_units = 0.0
 
     def commWithResp(self, command):
@@ -31,6 +35,18 @@ class FocusTiger(FakeTiger, tiger.Tiger):
             return reply
         if command == "RS Z?":
             return ":A B" if self.z_busy else ":A N"
+        if command in ("RS X?", "RS Y?"):
+            return ":A B" if self.xy_busy else ":A N"
+        if command in ("W X", "W Y"):
+            return ":A " + str(self.xy_units[command[-1]])
+        if command == "W X Y":
+            return ":A {} {}".format(self.xy_units["X"], self.xy_units["Y"])
+        if command.startswith("M X="):
+            if self.scan_state != "I" or self.xy_busy:
+                raise AssertionError("XY move interrupted active motion")
+            for token in command.split()[1:]:
+                axis, val = token.split("=")
+                self.xy_units[axis] = float(val) + self.xy_move_error_units
         if command.startswith("M Z="):
             if self.scan_state != "I" or self.z_busy:
                 raise AssertionError("Z correction interrupted a move")
@@ -51,6 +67,7 @@ class MotorizedFocusLockTests(unittest.TestCase):
         halMessage.initializeMessages()
         for name in ("new parameters", "current parameters", "start camera", "stop camera"):
             halMessage.addMessage(name)
+        self.real_run_hardware_task = tigerModule.hardwareModule.runHardwareTask
         self.patch(tigerModule.hardwareModule, "runHardwareTask",
                    lambda module, message, task: task())
         self.parameters_dir = Path(__file__).resolve().parents[2] / "Paramaters"
@@ -80,6 +97,7 @@ class MotorizedFocusLockTests(unittest.TestCase):
         self.mode = self.control.lock_mode
 
     def tearDown(self):
+        self.controller.encoder_return_timer.stop()
         self.stage.update_timer.stop()
         self.stage.restart_timer.stop()
         self.controller.stage_functionality.update_timer.stop()
@@ -120,8 +138,8 @@ class MotorizedFocusLockTests(unittest.TestCase):
             m_type="new parameters", data={"parameters": preset}))
         self.fake.commands.clear()
 
-    def startFilm(self):
-        self.settings = filmSettings.FilmSettings(reuse_encoder_scan=True)
+    def startFilm(self, **kwds):
+        self.settings = filmSettings.FilmSettings(reuse_encoder_scan=True, **kwds)
         self.controller.startFilm(halMessage.HalMessage(
             m_type="start film", data={"film settings": self.settings}))
 
@@ -201,7 +219,10 @@ class MotorizedFocusLockTests(unittest.TestCase):
         self.assertTrue(self.stage.focusIsSuspended())
         self.stopFilm()
         self.assertLess(self.fake.commands.index("2SCAN X=80"), self.fake.commands.index("M Z=-460.00"))
-        self.assertIn("S Z=0.012000", self.fake.commands)
+        self.assertLess(self.fake.commands.index("S Z=0.012000"), self.fake.commands.index("2SCAN"))
+        self.assertLess(self.fake.commands.index("2SCAN X=80"), self.fake.commands.index("S Z=1.000000"))
+        self.assertLess(self.fake.commands.index("S Z=1.000000"), self.fake.commands.index("M Z=-460.00"))
+        self.assertEqual(self.fake.speed, 1.0)
         self.assertEqual(self.stage.getCurrentPosition(), 46.0)
         self.assertEqual(self.mode.getLockTarget(), 0.2)
         self.assertIsNotNone(self.controller.encoder_scan.prepared_settings)
@@ -209,6 +230,216 @@ class MotorizedFocusLockTests(unittest.TestCase):
         self.runCorrection()
         self.assertLess(self.stage.getCurrentPosition(), 46.0)
         self.assertIsNone(self.controller.encoder_scan.prepared_settings)
+
+    def enableCombinedReturn(self):
+        self.enableEncoderScan()
+        scan = self.controller.encoder_scan
+        scan.apply_settings(replace(scan.settings, combine_focus_return_with_xy=True))
+        self.controller.stage_functionality.move_feedback = True
+        self.view.ui.lockButton.click()
+        self.sendReading(0.2)
+
+    def deferReturn(self):
+        self.enableCombinedReturn()
+        self.startFilm(tcp_request=True, followed_by_xy_move=True)
+        self.cameraMessage(start=True)
+        self.cameraMessage(start=False)
+        self.stopFilm()
+        self.assertTrue(self.controller.encoder_focus_return_pending)
+        self.assertFalse(self.controller.encoder_scan_for_film)
+        self.assertTrue(self.stage.focusIsSuspended())
+        self.assertTrue(self.controller.encoder_return_timer.isActive())
+        self.assertEqual(self.fake.speed, 1.0)
+        self.assertFalse(any(c.startswith("M Z=") for c in self.fake.commands))
+
+    def moveStage(self, z=-1.0):
+        request = tcpMessage.TCPMessage(message_type="Move Stage",
+            message_data={"stage_x": 100.0, "stage_y": 200.0, "stage_z": z})
+        self.controller.tcpMessage(halMessage.HalMessage(
+            m_type="tcp message", data={"tcp message": request}))
+        return request
+
+    def test_deferred_return_uses_saved_focus_and_overlaps_xyz(self):
+        self.deferReturn()
+        sample = time.monotonic()
+        self.sendReading(0.5)
+        self.assertFalse(self.corrections)
+        self.fake.commands.clear()
+        reply = self.moveStage()
+        self.assertFalse(reply.hasError(), reply.getErrorMessage())
+        ix = self.fake.commands.index("M X=1000.0 Y=2000.0")
+        iz = self.fake.commands.index("M Z=-460.00")
+        # Accept Z before commanding XY, with both moves launched before
+        # waiting for the first completion poll.
+        self.assertEqual(ix, iz+1)
+        self.assertEqual(self.fake.commands[ix+1], "RS X?")
+        self.assertEqual(self.stage.getCurrentPosition(), 46.0)
+        self.assertFalse(self.controller.encoder_focus_return_pending)
+        self.assertFalse(self.stage.focusIsSuspended())
+        self.assertFalse(self.stage.feedback_move_active)
+        self.assertFalse(self.controller.stage_functionality.encoder_motion_reserved)
+        self.assertFalse(self.controller.encoder_return_timer.isActive())
+        self.assertIsNone(self.controller.encoder_scan.prepared_settings)
+        self.sendReading(0.5, sample_started_at=sample)
+        self.assertFalse(self.corrections)
+
+    def test_rejected_z_move_does_not_start_xy(self):
+        self.deferReturn()
+        self.fake.commands.clear()
+        self.fake.fail_prefix = "M Z="
+        reply = self.moveStage()
+        self.assertTrue(reply.hasError())
+        self.assertFalse(any(c.startswith("M X=") for c in self.fake.commands))
+        self.assertTrue(self.stage.focusIsSuspended())
+
+    def test_real_worker_completes_feedback_before_tcp_ack(self):
+        self.deferReturn()
+        request = tcpMessage.TCPMessage(message_type="Move Stage",
+            message_data={"stage_x": 100.0, "stage_y": 200.0, "stage_z": -1.0})
+        message = halMessage.HalMessage(m_type="tcp message", data={"tcp message": request})
+        message.source = mock.Mock(module_name="tcp_control")
+        observed = []
+        loop = QtCore.QEventLoop()
+        def on_processed(message):
+            observed.append((request.hasError(), self.stage.focusIsSuspended(),
+                             self.stage.feedback_move_active,
+                             self.controller.stage_functionality.am_moving))
+            loop.quit()
+        message.processed.connect(on_processed)
+        message.incRefCount()  # Simulate the module dispatch reference.
+        with mock.patch.object(tigerModule.hardwareModule, "runHardwareTask",
+                               self.real_run_hardware_task):
+            self.controller.tcpMessage(message)
+            message.decRefCount()
+            timeout = QtCore.QTimer()
+            timeout.setSingleShot(True)
+            timeout.timeout.connect(loop.quit)
+            timeout.start(3000)
+            if not observed:
+                loop.exec_()
+            timeout.stop()
+        self.assertEqual(observed, [(False, False, False, False)])
+        self.assertEqual(self.stage.getCurrentPosition(), 46.0)
+
+    def test_disconnect_while_waiting_triggers_standalone_return(self):
+        self.deferReturn()
+        self.fake.commands.clear()
+        self.controller.newMessage.connect(self.controller.processEncoderMessage)
+        message = halMessage.HalMessage(
+            m_type="configuration", data={"properties": {"connected": False}})
+        message.source = mock.Mock(module_name="tcp_control")
+        self.controller.processEncoderMessage(message)
+        self.assertIn("M Z=-460.00", self.fake.commands)
+        self.assertFalse(self.stage.focusIsSuspended())
+
+    def test_opt_out_preserves_normal_return_for_a_dave_move(self):
+        self.enableEncoderScan()
+        self.controller.stage_functionality.move_feedback = True
+        self.view.ui.lockButton.click()
+        self.sendReading(0.2)
+        self.startFilm(tcp_request=True, followed_by_xy_move=True)
+        self.cameraMessage(start=True)
+        self.cameraMessage(start=False)
+        self.stopFilm()
+        self.assertFalse(self.controller.encoder_focus_return_pending)
+        self.assertIn("M Z=-460.00", self.fake.commands)
+
+    def test_z_settles_during_xy_without_an_additional_dwell(self):
+        # Simulate Z stopping at 40 ms, XY stopping at 250 ms.
+        class Clock:
+            now = 0.0
+            def monotonic(self):
+                return self.now
+            def sleep(self, delay):
+                self.now += delay
+        clock = Clock()
+        def busy(axis):
+            return clock.now < (0.04 if axis == "Z" else 0.25)
+        with mock.patch.object(tiger, "time", clock), mock.patch.object(
+                self.fake, "axisIsBusy", side_effect=busy):
+            self.fake.moveXYZAndWait(100.0, 200.0, -46.0, z_first=True,
+                                     z_settle_time=0.080)
+        self.assertGreaterEqual(clock.now, 0.25)
+        self.assertLess(clock.now, 0.29)  # not XY time + an extra 80 ms
+
+    def test_no_hint_or_manual_movie_returns_immediately_even_with_opt_in(self):
+        self.enableCombinedReturn()
+        for tcp_request, hint in ((False, True), (True, False)):
+            with self.subTest(tcp_request=tcp_request, hint=hint):
+                self.fake.commands.clear()
+                self.startFilm(tcp_request=tcp_request, followed_by_xy_move=hint)
+                self.cameraMessage(start=True)
+                self.cameraMessage(start=False)
+                self.stopFilm()
+                self.assertFalse(self.controller.encoder_focus_return_pending)
+                self.assertFalse(self.stage.focusIsSuspended())
+                self.assertIn("M Z=-460.00", self.fake.commands)
+                self.assertEqual(self.fake.speed, 1.0)
+
+    def test_timeout_returns_z_at_current_xy(self):
+        self.deferReturn()
+        self.fake.commands.clear()
+        self.controller.newMessage.connect(self.controller.processEncoderMessage)
+        self.controller.encoder_return_timer.timeout.emit()
+        self.assertIn("M Z=-460.00", self.fake.commands)
+        self.assertFalse(any(c.startswith("M X=") for c in self.fake.commands))
+        self.assertFalse(self.controller.encoder_focus_return_pending)
+        self.assertFalse(self.stage.focusIsSuspended())
+        self.assertFalse(self.controller.encoder_return_timer.isActive())
+
+    def test_pending_return_resolved_before_new_movie(self):
+        self.deferReturn()
+        self.fake.commands.clear()
+        self.startFilm()
+        self.assertIn("M Z=-460.00", self.fake.commands)
+        self.assertFalse(self.controller.encoder_focus_return_pending)
+        self.cameraMessage(start=True)
+        self.cameraMessage(start=False)
+        self.stopFilm()
+        self.assertFalse(self.stage.focusIsSuspended())
+
+    def test_explicit_next_z_overrides_saved_focus(self):
+        self.deferReturn()
+        self.fake.commands.clear()
+        reply = self.moveStage(z=45.0)
+        self.assertFalse(reply.hasError(), reply.getErrorMessage())
+        self.assertIn("M Z=-450.00", self.fake.commands)
+        self.assertNotIn("M Z=-460.00", self.fake.commands)
+        self.assertEqual(self.stage.getCurrentPosition(), 45.0)
+        self.assertFalse(self.controller.encoder_focus_return_pending)
+
+    def test_combined_return_warns_about_in_bounds_z_error(self):
+        self.deferReturn()
+        self.fake.z_move_error_units = 6.0
+        with mock.patch.object(tigerModule.logger, "warning") as warning:
+            reply = self.moveStage()
+        self.assertFalse(reply.hasError(), reply.getErrorMessage())
+        warning.assert_called_once()
+        self.assertAlmostEqual(self.stage.getCurrentPosition(), 45.4)
+        self.assertFalse(self.stage.focusIsSuspended())
+
+    def test_combined_return_does_not_relax_xy_verification(self):
+        self.deferReturn()
+        self.fake.xy_move_error_units = 10.0
+        reply = self.moveStage()
+        self.assertTrue(reply.hasError())
+        self.assertIn("tolerance on X", reply.getErrorMessage())
+        self.assertTrue(self.controller.encoder_focus_return_pending)
+        self.assertTrue(self.stage.focusIsSuspended())
+
+    def test_busy_axis_blocks_combined_move_and_preserves_pending_target(self):
+        self.deferReturn()
+        self.fake.z_busy = True
+        self.fake.commands.clear()
+        reply = self.moveStage()
+        self.assertTrue(reply.hasError())
+        self.assertTrue(self.controller.encoder_focus_return_pending)
+        self.assertTrue(self.stage.focusIsSuspended())
+        self.assertFalse(any(c.startswith("M ") for c in self.fake.commands))
+        self.fake.z_busy = False
+        self.controller.finishDeferredFocusReturn()
+        self.assertEqual(self.stage.getCurrentPosition(), 46.0)
+        self.assertFalse(self.stage.focusIsSuspended())
 
     def test_failed_scan_preparation_does_not_command_a_return(self):
         self.enableEncoderScan()
@@ -416,7 +647,8 @@ class MotorizedFocusLockTests(unittest.TestCase):
         self.control.handleCheckFocusLock()
         self.assertTrue(request.getResponse("focus_status"))
         self.assertEqual(message.getRefCount(), 0)
-        self.assertIn("S Z=0.012000", self.fake.commands)
+        self.assertNotIn("S Z=0.012000", self.fake.commands)
+        self.assertIn("S Z=1.000000", self.fake.commands)
         self.assertIsNone(self.controller.encoder_scan.prepared_settings)
 
     def test_dave_exhausted_focus_search_obeys_limits_and_restores_z(self):

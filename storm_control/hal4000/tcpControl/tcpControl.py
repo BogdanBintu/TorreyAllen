@@ -271,6 +271,7 @@ class TCPActionTakeMovie(TCPAction):
                                                     frames = self.tcp_message.getData("length"),
                                                     overwrite = self.tcp_message.getData("overwrite", default = False),
                                                     reuse_encoder_scan = self.tcp_message.getData("reuse_encoder_scan", default = False),
+                                                    followed_by_xy_move = self.tcp_message.getData("followed_by_xy_move", default=False) is True,
                                                     tcp_request = True)
 
         # Do we need to change parameters first?

@@ -6,7 +6,7 @@ from xml.etree import ElementTree
 
 from PyQt5 import QtWidgets
 
-from storm_control.dave import daveActions
+from storm_control.dave import dave, daveActions, sequenceViewer
 from storm_control.dave.xml_generators import nodeToDict, v2Generator
 from storm_control.hal4000.film import filmRequest, filmSettings
 from storm_control.hal4000.halLib import halMessage
@@ -29,6 +29,36 @@ class DaveEncoderTests(unittest.TestCase):
         action.setup(action.createETree(nodeToDict.movieNodeToDict(movie)))
         # Exercise the actual TCP serialization, including Boolean type.
         return tcpMessage.TCPMessage.fromJSON(action.message.toJSON())
+
+    def test_next_xy_hint_is_advisory_and_does_not_advance_sequence(self):
+        movie = daveActions.DATakeMovie()
+        movie.setup(ElementTree.fromstring(
+            "<DATakeMovie><name>fov</name><length>40</length></DATakeMovie>"))
+        move = daveActions.DAMoveStage()
+        move.setup(ElementTree.fromstring(
+            "<DAMoveStage><stage_x>100</stage_x><stage_y>200</stage_y>"
+            "<stage_z>-1</stage_z></DAMoveStage>"))
+        engine = dave.CommandEngine()
+        with mock.patch.object(movie, "start"):
+            engine.startCommand(movie, next_command=move)
+            self.assertIs(movie.message.getData("followed_by_xy_move"), True)
+            request = tcpControl.TCPActionTakeMovie(tcp_message=movie.message).film_request
+            self.assertTrue(request.followedByXYMove())
+        # No hint from the final movie or manual Record, or from the validation run.
+        for next_command, test in ((None, False), (move, True)):
+            with mock.patch.object(movie, "start"):
+                engine.startCommand(movie, test_mode=test, next_command=next_command)
+                self.assertIs(movie.message.getData("followed_by_xy_move"), False)
+        self.assertFalse(filmRequest.FilmRequest().followedByXYMove())
+        self.assertFalse(filmSettings.FilmSettings().followedByXYMove())
+        model = sequenceViewer.DaveStandardItemModel()
+        item1, item2 = mock.Mock(), mock.Mock()
+        item2.isValid.return_value = True
+        model.dave_actions_cur = [item1, item2]
+        self.assertIs(model.peekNextItem(), item2)
+        self.assertEqual(model.getCurrentIndex(), 0)
+        self.assertIs(model.getNextItem(True), item2)
+        self.assertIsNone(model.peekNextItem())
 
     def test_recipe_flag_survives_actions_and_tcp(self):
         for text, expected in (("True", True), ("False", False), (" false ", False)):

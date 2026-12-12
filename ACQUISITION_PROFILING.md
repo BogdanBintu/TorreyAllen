@@ -83,3 +83,46 @@ Launch the normal `Hal-Microscope.bat` and `Dave-Automation.bat` after closing
 the profiling instances. Or, before launching either process, set
 `HAL_ACQUISITION_TIMING=0`. The trace directory is only used with timing on.
 Do not leave detailed profiling enabled during long production scans.
+
+## Z-stage speed and optional overlapping focus return
+
+The hardware configuration's `tiger_controller.configuration.devices.z_stage.velocity`
+(in mm/s, 1.0 in Hal_paramaters4camWithIR.xml) is the normal positioning
+speed. Encoder speed is `step_size_um * fps / 1000` mm/s. Loading a
+preset no longer selects the slow speed; it is selected immediately before
+starting the scan and the positioning speed restored after the scan is idle.
+The timing trace records the associated `S Z=...` commands.
+
+The optional acquisition-preset setting
+`tiger_controller.encoder_scan.combine_focus_return_with_xy` defaults
+to False. Enable it **only after establishing safe objective/sample
+clearance over the full path during simultaneous XY and Z movement**.
+The existing software Z bounds are not collision detection. The current
+root hardware XML and the Bogdan copy have different Z limits. Do not
+change those limits as part of a speed test.
+
+With True, a movie for which Dave's next valid action is an XY-only Move
+Stage (stage_z=-1), and for which motorized focus lock is active and XY
+feedback enabled, can defer the return to the saved pre-scan Z. The
+opt-in does not change any scan offsets, frame counts, target lock offset,
+or focus thresholds. Both control applications must use the new code;
+the existing Dave XML sequence does not require edits. The Z command is
+acknowledged before launching XY. All axes must be idle and verified
+before the next focus confirmation; the original 80 ms Z settling interval
+overlaps XY where possible. Explicit Z targets still take priority.
+
+A manual Record, last movie, validation, or movie not followed by an XY
+move returns normally. If the next move does not arrive within 500 ms
+of film hardware completion, the watchdog requests a standalone return.
+A disconnect also requests that return. A motion failure does not cause
+a blind retry: the lock remains suspended until a verified return/move.
+Do not enable the optimization for a trajectory that is not physically
+safe at every intermediate Z.
+
+In the JSONL traces, `encoder focus return deferred` marks the deferred
+state and `encoder deferred focus returned` reports either method XYZ or
+standalone. A fused return is included in `XYZ move and wait` and hence
+in `xy_hardware_move_ms` for the next FOV. It is not a second
+`restore_focus_z_ms` entry for the previous movie. The analyzer already
+counts both XY and XYZ move operations there. Compare the full FOV
+cycle and focus confirmation duration as well as the individual moves.

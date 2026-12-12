@@ -18,6 +18,7 @@ class FilmSettings(object):
                  save_film = True,
                  tcp_request = False,
                  reuse_encoder_scan = False,
+                 followed_by_xy_move = False,
                  **kwds):
     
         super().__init__(**kwds)
@@ -31,6 +32,7 @@ class FilmSettings(object):
         assert(isinstance(save_film, bool))
         assert(isinstance(tcp_request, bool))
         assert(isinstance(reuse_encoder_scan, bool))
+        assert(isinstance(followed_by_xy_move, bool))
 
         # Either "run_till_abort" or "fixed_length"
         self.acq_mode = acq_mode
@@ -59,6 +61,7 @@ class FilmSettings(object):
 
         # This applies to this movie only; manual recordings default to False.
         self.reuse_encoder_scan = reuse_encoder_scan
+        self.followed_by_xy_move = followed_by_xy_move
 
     def getBasename(self):
         return self.basename
@@ -80,6 +83,9 @@ class FilmSettings(object):
     
     def isTCPRequest(self):
         return self.tcp_request
+
+    def followedByXYMove(self):
+        return self.followed_by_xy_move
 
     def reuseEncoderScan(self):
         return self.reuse_encoder_scan

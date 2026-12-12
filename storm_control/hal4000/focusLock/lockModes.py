@@ -770,7 +770,9 @@ class MotorizedZLockMode(LockMode, LockedMixin):
     def handleQPDUpdate(self, qpd_state):
         if self.amLocked():
             stage = LockMode.z_stage_functionality
-            if stage.focusIsSuspended() or (self.capture_target and not self.hasGoodSignal(qpd_state)):
+            timestamp = qpd_state.get("sample_started_at")
+            stale = timestamp is not None and not stage.focusSampleIsFresh(timestamp)
+            if stage.focusIsSuspended() or stale or (self.capture_target and not self.hasGoodSignal(qpd_state)):
                 LockMode.qpd_state = qpd_state
                 self.lm_buffer.fill(0)
                 if self.good_lock:

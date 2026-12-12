@@ -156,6 +156,7 @@ class FilmBox(QtWidgets.QGroupBox):
                                              overwrite = film_request.overwriteOk(),
                                              run_shutters = self.ui.autoShuttersCheckBox.isChecked(),
                                              reuse_encoder_scan = film_request.reuseEncoderScan(),
+                                             followed_by_xy_move = film_request.followedByXYMove(),
                                              tcp_request = True)
 
         else:

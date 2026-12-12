@@ -406,6 +406,7 @@
 	  </xy_stage>
 	  
 	  <z_stage>
+	    <velocity type="float">1.0</velocity>
 	    <center type="float">0.0</center>
 	    <has_center_bar type="boolean">True</has_center_bar>
 	    <maximum type="float">250.0</maximum>
