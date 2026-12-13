@@ -203,5 +203,63 @@ class DaveFolderTransferTests(unittest.TestCase):
         self.assertSourceRetained()
 
 
+    # Timing summary printed when a transfer ends.
+    def useFakeClock(self):
+        self.now = 1000.0
+        self.patch(transfer.time, "perf_counter", lambda: self.now)
+        steps = {"copy": 600.0, "verify": 90.0}
+
+        def advance(phase, code):
+            self.now += steps[phase]
+        self.before_return = advance
+
+        def delete(path):
+            self.recordDeletion(path)
+            self.now += 12.0
+        self.delete.side_effect = delete
+
+    def timingLine(self):
+        lines = [line for line in self.console.getvalue().splitlines()
+                 if line.startswith("Dave transfer timing")]
+        self.assertEqual(len(lines), 1)
+        return lines[0]
+
+    def test_timing_reports_copy_check_and_delete(self):
+        self.useFakeClock()
+        self.sync([1, 0])
+        self.assertEqual(self.timingLine(),
+                         f"Dave transfer timing (completed) for {self.source}: total 11m 42.0s"
+                         " | copy 10m 00.0s | check 1m 30.0s | delete 12.0s")
+
+    def test_timing_without_delete_skips_check_and_delete(self):
+        self.useFakeClock()
+        self.sync([1], delete=False)
+        self.assertEqual(self.timingLine(),
+                         f"Dave transfer timing (completed) for {self.source}: total 10m 00.0s"
+                         " | copy 10m 00.0s | check skipped | delete skipped")
+
+    def test_timing_counts_repair_copy_as_copy_time(self):
+        self.useFakeClock()
+        self.sync([1, 1, 1, 0])
+        self.assertEqual(self.timingLine(),
+                         f"Dave transfer timing (completed) for {self.source}: total 23m 12.0s"
+                         " | copy 20m 00.0s (incl. 1 repair pass) | check 3m 00.0s | delete 12.0s")
+
+    def test_timing_is_reported_when_transfer_fails(self):
+        self.useFakeClock()
+        with self.assertRaisesRegex(RuntimeError, "verification failed"):
+            self.sync([1, 1, 1, 1])
+        self.assertSourceRetained()
+        self.assertEqual(self.timingLine(),
+                         f"Dave transfer timing (failed) for {self.source}: total 23m 00.0s"
+                         " | copy 20m 00.0s (incl. 1 repair pass) | check 3m 00.0s | delete skipped")
+
+    def test_duration_format(self):
+        self.assertEqual(transfer._format_duration(None), "skipped")
+        self.assertEqual(transfer._format_duration(4.25), "4.2s")
+        self.assertEqual(transfer._format_duration(65.0), "1m 05.0s")
+        self.assertEqual(transfer._format_duration(3 * 3600 + 7 * 60 + 9.5), "3h 07m 09.5s")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,12 +1,14 @@
 """Run Dave's Windows folder transfer in a background process."""
 
 import argparse
+import contextlib
 import os
 from pathlib import PureWindowsPath
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 
 COPY_OPTIONS = ("/S", "/NOOFFLOAD", "/MT:32", "/TEE")
@@ -14,6 +16,47 @@ QUIET_OPTIONS = ("/NJH", "/NJS", "/NFL", "/NDL", "/NC", "/NS", "/NP")
 RETRY_OPTIONS = ("/R:2", "/W:5")
 VERIFY_OPTIONS = ("/L", "/FP", "/TS", "/BYTES", "/NP")
 VERIFY_REPAIR_PASSES = 1
+
+
+def _format_duration(seconds):
+    if seconds is None:
+        return "skipped"
+    minutes, secs = divmod(seconds, 60.0)
+    hours, minutes = divmod(int(minutes), 60)
+    if hours:
+        return f"{hours}h {minutes:02d}m {secs:04.1f}s"
+    if minutes:
+        return f"{minutes}m {secs:04.1f}s"
+    return f"{secs:.1f}s"
+
+
+class TransferTiming:
+    """Wall-clock time spent copying, checking and deleting one folder."""
+
+    PHASES = ("copy", "check", "delete")
+
+    def __init__(self, clock=None):
+        self.clock = time.perf_counter if clock is None else clock
+        self.started = self.clock()
+        self.phases = dict.fromkeys(self.PHASES)
+        self.repair_passes = 0
+
+    @contextlib.contextmanager
+    def phase(self, name):
+        started = self.clock()
+        try:
+            yield
+        finally:
+            self.phases[name] = (self.phases[name] or 0.0) + self.clock() - started
+
+    def summary(self, source_path, status):
+        total = self.clock() - self.started
+        parts = [f"{name} {_format_duration(self.phases[name])}" for name in self.PHASES]
+        if self.repair_passes:
+            passes = "pass" if self.repair_passes == 1 else "passes"
+            parts[0] += f" (incl. {self.repair_passes} repair {passes})"
+        return (f"Dave transfer timing ({status}) for {source_path}: "
+                f"total {_format_duration(total)} | " + " | ".join(parts))
 
 
 def _is_unc_path(path):
@@ -98,18 +141,23 @@ def _check_transfer_folders(source_path, target_path, source_info, target_info):
         raise ValueError("Source and destination refer to the same folder")
 
 
-def _verify_and_repair(command, source_path, target_path, source_info, target_info):
+def _verify_and_repair(command, source_path, target_path, source_info, target_info,
+                       timing=None):
+    if timing is None:
+        timing = TransferTiming()
     for attempt in range(VERIFY_REPAIR_PASSES + 1):
-        _check_transfer_folders(source_path, target_path, source_info, target_info)
-        print(f"Dave: verifying transfer of {source_path}", flush=True)
-        code, log_path = _verify_folder(command)
+        with timing.phase("check"):
+            _check_transfer_folders(source_path, target_path, source_info, target_info)
+            print(f"Dave: verifying transfer of {source_path}", flush=True)
+            code, log_path = _verify_folder(command)
 
         # Verification must not have selected any files for copying and
         # must not report mismatches/errors. Extras at the destination are
         # allowed, as before; we never purge the destination.
         if code in (0, 2):
             try:
-                _check_transfer_folders(source_path, target_path, source_info, target_info)
+                with timing.phase("check"):
+                    _check_transfer_folders(source_path, target_path, source_info, target_info)
             except (OSError, RuntimeError, ValueError) as error:
                 raise RuntimeError(f"{error}. Verification log: {log_path}") from error
             try:
@@ -126,8 +174,11 @@ def _verify_and_repair(command, source_path, target_path, source_info, target_in
             print(f"Dave: Robocopy verification indicates entries still need copying "
                   f"(exit code {code}). Log: {log_path}. Retrying incremental copy.",
                   flush=True)
-            _check_transfer_folders(source_path, target_path, source_info, target_info)
-            _copy_folder(command)
+            with timing.phase("check"):
+                _check_transfer_folders(source_path, target_path, source_info, target_info)
+            timing.repair_passes += 1
+            with timing.phase("copy"):
+                _copy_folder(command)
         else:
             raise RuntimeError(f"Robocopy verification failed (exit code {code}). "
                                f"Source retained. Verification log: {log_path}")
@@ -137,7 +188,19 @@ def sync(source_path, target_path, delete_source, force=False):
     """Copy a folder and optionally delete it after verifying the transfer.
 
     Keep the legacy force argument for callers. Robocopy now decides which files to skip.
+    When the transfer ends, successfully or not, print the total time and the
+    time spent copying, checking and deleting.
     """
+    timing = TransferTiming()
+    status = "failed"
+    try:
+        _sync(source_path, target_path, delete_source, timing)
+        status = "completed"
+    finally:
+        print(timing.summary(source_path, status), flush=True)
+
+
+def _sync(source_path, target_path, delete_source, timing):
     if not source_path or not target_path:
         raise ValueError("Both source and destination folders are required")
     source_path = os.path.abspath(source_path)
@@ -155,14 +218,18 @@ def sync(source_path, target_path, delete_source, force=False):
     if "/FFT" in copy_options:
         print("Dave: using two-second timestamp comparison (/FFT) for UNC transfer.", flush=True)
     command = ["robocopy", source_path, target_path, *copy_options, *RETRY_OPTIONS]
-    _copy_folder(command)
+    with timing.phase("copy"):
+        _copy_folder(command)
 
     if delete_source:
         # Recheck metadata before purging in case any files changed during the copy.
-        _verify_and_repair(command, source_path, target_path, source_info, target_info)
+        _verify_and_repair(command, source_path, target_path, source_info, target_info,
+                           timing)
         print(f"Dave: verification passed for {source_path}. Deleting source folder.", flush=True)
-        _check_transfer_folders(source_path, target_path, source_info, target_info)
-        _delete_folder(source_path)
+        with timing.phase("check"):
+            _check_transfer_folders(source_path, target_path, source_info, target_info)
+        with timing.phase("delete"):
+            _delete_folder(source_path)
 
 
 def main():
