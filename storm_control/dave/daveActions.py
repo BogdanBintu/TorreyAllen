@@ -664,9 +664,14 @@ class DACopyFolders(DaveAction):
     #
     def createETree(self, dictionary):
         source_path = dictionary.get("source_path",None)
-        target_path = dictionary.get("target_path",None)
+        # An empty destination means "delete the source without copying".
+        target_path = (dictionary.get("target_path") or "").strip()
         delete_source = dictionary.get("delete_source",False)
-        if source_path is not None and target_path is not None:
+        if source_path is not None:
+            if not target_path and not delete_source:
+                raise ValueError("Copy folder step for " + str(source_path) +
+                                 " has no target_path; set delete_source to True to delete it"
+                                 " without copying, or give a target_path.")
             block = ElementTree.Element(str(type(self).__name__))
             addField(block, "source_path", source_path)
             addField(block, "target_path", target_path)
@@ -678,6 +683,8 @@ class DACopyFolders(DaveAction):
     # @return A string that describes the action.
     #
     def getDescriptor(self):
+        if not self.target_path:
+            return "Delete " + str(self.source_path) + " (no copy)"
         return "Copy from  " + str(self.source_path) + " to "+ str(self.target_path)
 
 
@@ -691,8 +698,11 @@ class DACopyFolders(DaveAction):
 
         # Prepare source and target paths and decide wheter to delete the source after
         self.source_path = node.find("source_path").text
-        self.target_path = node.find("target_path").text
+        self.target_path = (node.findtext("target_path") or "").strip()
         self.delete_source = eval(node.find("delete_source").text)
+        if not self.target_path and not self.delete_source:
+            raise ValueError("Copy folder step for " + str(self.source_path) +
+                             " has no target_path and delete_source is False.")
         
         # Create message and add delay time for accurate dave time estimates
         self.message = tcpMessage.TCPMessage(message_type = "Copy",
@@ -720,7 +730,10 @@ class DACopyFolders(DaveAction):
                 self.message.setError(True, f"Could not start the folder transfer: {error}")
                 self.completeActionWithError(self.message)
                 return
-            print(f"Started copying folder {self.source_path} to {self.target_path}")
+            if self.target_path:
+                print(f"Started copying folder {self.source_path} to {self.target_path}")
+            else:
+                print(f"Started deleting folder {self.source_path} (no destination, no copy)")
         self.completeAction(self.message)
 
 

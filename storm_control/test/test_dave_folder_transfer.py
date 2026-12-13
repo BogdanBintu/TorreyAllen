@@ -65,6 +65,10 @@ class DaveFolderTransferTests(unittest.TestCase):
             self.assertEqual(kwargs["stderr"], subprocess.STDOUT)
             fp.write(b"Newer  15  source/data.bin\n")
             self.logs.append(Path(fp.name))
+        else:
+            # Copy passes run silently: no per-file listing in the Dave console.
+            for option in transfer.QUIET_OPTIONS:
+                self.assertIn(option, command)
         code = self.codes.pop(0)
         if self.before_return is not None:
             self.before_return(self.commands[-1], code)
@@ -259,6 +263,41 @@ class DaveFolderTransferTests(unittest.TestCase):
         self.assertEqual(transfer._format_duration(4.25), "4.2s")
         self.assertEqual(transfer._format_duration(65.0), "1m 05.0s")
         self.assertEqual(transfer._format_duration(3 * 3600 + 7 * 60 + 9.5), "3h 07m 09.5s")
+
+
+    # No destination: delete only, without copy or check.
+    def test_empty_destination_deletes_without_copy_or_check(self):
+        self.useFakeClock()
+        for target in ("", "   "):
+            with self.subTest(target=repr(target)):
+                self.commands.clear()
+                self.console.truncate(0)
+                self.console.seek(0)
+                transfer.sync(str(self.source), target, True)
+                self.assertEqual(self.commands, ["delete"])
+                self.assertIn("without copying", self.console.getvalue())
+                self.assertEqual(self.timingLine(),
+                                 f"Dave transfer timing (completed) for {self.source}: total 12.0s"
+                                 " | copy skipped | check skipped | delete 12.0s")
+
+    def test_empty_destination_without_delete_source_does_nothing(self):
+        with self.assertRaisesRegex(ValueError, "delete_source is False; nothing was done"):
+            transfer.sync(str(self.source), "", False)
+        self.assertEqual(self.commands, [])
+        self.assertSourceRetained()
+
+    def test_empty_destination_refuses_to_delete_a_link(self):
+        link = self.root / "link"
+        link.symlink_to(self.source, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "directory link"):
+            transfer.sync(str(link), "", True)
+        self.assertEqual(self.commands, [])
+        self.assertSourceRetained()
+
+    def test_empty_destination_missing_source_fails(self):
+        with self.assertRaises(FileNotFoundError):
+            transfer.sync(str(self.root / "missing"), "", True)
+        self.delete.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -154,7 +154,7 @@ class XMLRecipeParser(QtWidgets.QWidget):
                     primitives_xml.append(new_node)
             elif child.tag == "copy_directory": # Handle <copy_directory> tag
                 source_path = child.find("source_path").text
-                target_path = child.find("target_path").text
+                target_path = child.findtext("target_path")  # empty or missing: delete only
                 delete_source = eval(child.find("delete_source").text)
                 dict_ = {"source_path":source_path,"target_path":target_path,"delete_source":delete_source}
                 new_node = daveActions.DACopyFolders().createETree(dict_)

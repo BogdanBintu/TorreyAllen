@@ -86,12 +86,16 @@ def _check_paths(source_path, target_path, delete_source):
         raise ValueError("Source and destination folders overlap")
 
     if delete_source:
-        source_entry = os.lstat(source_path)
-        attributes = getattr(source_entry, "st_file_attributes", 0)
-        if (os.path.ismount(source_path)
-                or stat.S_ISLNK(source_entry.st_mode)
-                or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-            raise ValueError("Cannot delete a drive root, mount point, or directory link")
+        _check_deletable(source_path)
+
+
+def _check_deletable(source_path):
+    source_entry = os.lstat(source_path)
+    attributes = getattr(source_entry, "st_file_attributes", 0)
+    if (os.path.ismount(source_path)
+            or stat.S_ISLNK(source_entry.st_mode)
+            or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise ValueError("Cannot delete a drive root, mount point, or directory link")
 
 
 def _delete_folder(source_path):
@@ -107,7 +111,8 @@ def _delete_folder(source_path):
 
 
 def _copy_folder(command):
-    result = subprocess.run(command)
+    # Quiet options suppress the per-file listing; Robocopy still prints errors.
+    result = subprocess.run([*command, *QUIET_OPTIONS])
     # Bits 1 and 2 indicate copied files and destination extras. Bit 4 is a mismatch.
     if not 0 <= result.returncode <= 3:
         raise RuntimeError(f"Robocopy copy failed or found mismatches (exit code {result.returncode})")
@@ -187,6 +192,10 @@ def _verify_and_repair(command, source_path, target_path, source_info, target_in
 def sync(source_path, target_path, delete_source, force=False):
     """Copy a folder and optionally delete it after verifying the transfer.
 
+    With no destination, delete the source folder without copying or checking.
+    This requires delete_source to be True, so an empty destination alone never
+    deletes data.
+
     Keep the legacy force argument for callers. Robocopy now decides which files to skip.
     When the transfer ends, successfully or not, print the total time and the
     time spent copying, checking and deleting.
@@ -201,8 +210,11 @@ def sync(source_path, target_path, delete_source, force=False):
 
 
 def _sync(source_path, target_path, delete_source, timing):
-    if not source_path or not target_path:
-        raise ValueError("Both source and destination folders are required")
+    if not source_path:
+        raise ValueError("A source folder is required")
+    if not target_path or not target_path.strip():
+        _delete_only(source_path, delete_source, timing)
+        return
     source_path = os.path.abspath(source_path)
     target_path = os.path.abspath(target_path)
     source_info = os.stat(source_path)
@@ -232,6 +244,18 @@ def _sync(source_path, target_path, delete_source, timing):
             _delete_folder(source_path)
 
 
+def _delete_only(source_path, delete_source, timing):
+    if not delete_source:
+        raise ValueError("No destination folder given and delete_source is False; nothing was done")
+    source_path = os.path.abspath(source_path)
+    if not stat.S_ISDIR(os.stat(source_path).st_mode):
+        raise NotADirectoryError(source_path)
+    _check_deletable(source_path)
+    print(f"Dave: no destination folder given. Deleting {source_path} without copying.", flush=True)
+    with timing.phase("delete"):
+        _delete_folder(source_path)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source_path")
@@ -244,7 +268,8 @@ def main():
     try:
         sync(args.source_path, args.target_path, args.delete_source == "True", args.force == "True")
     except (OSError, RuntimeError, ValueError) as error:
-        print(f"Dave transfer failed for {args.source_path} to {args.target_path}: {error}",
+        target = args.target_path or "(no destination, delete only)"
+        print(f"Dave transfer failed for {args.source_path} to {target}: {error}",
               file=sys.stderr, flush=True)
         return 1
     return 0
