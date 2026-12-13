@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="ISO-8859-1"?>
+<recipe>
+
+<command_sequence>
+
+
+
+
+ <delay>2000</delay>
+          <copy_directory>
+            <source_path>E:\BigBrain2\test6_smFISH_set1</source_path>
+            <target_path>\\allen\programs\mindscope\workgroups\merfish\test6_smFISH_set1</target_path>
+            <delete_source>True</delete_source>
+          </copy_directory>
+ <delay>2000</delay>
+
+
+</command_sequence>
+
+    </recipe>
