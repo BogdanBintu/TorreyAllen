@@ -778,6 +778,18 @@ class TigerController(stageModule.StageModule):
                 raise tiger.TigerMoveError("Encoder Z did not become idle for focus return")
             time.sleep(0.02)
 
+    def verifyDeferredEncoderReturnReady(self):
+        """Worker with the Tiger mutex held; never read Z or move while busy."""
+        self.waitForEncoderZIdle()
+        # Check XY as well, immediately before the return. An unrelated
+        # XY motion must not be interrupted by a deferred return.
+        if any(self.controller.axisIsBusy(axis) for axis in "XY"):
+            raise tiger.TigerMoveError("XY stage is still moving; cannot start the deferred focus return")
+        raw_z = self.controller.axesPositionStrict(("Z",))["z"]
+        self.z_stage_fn.feedbackTarget(-raw_z)
+        acquisitionTiming.event("encoder deferred focus return ready",
+                                raw_target_z=self.encoder_focus_z, raw_z=raw_z)
+
     @acquisitionTiming.timed("Tiger restore focus Z",
                              fields=lambda self: dict(raw_target_z=self.encoder_focus_z))
     def restoreEncoderFocusZ(self):
@@ -789,7 +801,10 @@ class TigerController(stageModule.StageModule):
         # Validate the saved coordinate, then require an idle, valid readback.
         stage = self.z_stage_fn
         stage.feedbackTarget(-focus_z)
-        self.waitForEncoderZIdle()
+        if self.encoder_focus_return_pending:
+            self.verifyDeferredEncoderReturnReady()
+        else:
+            self.waitForEncoderZIdle()
         raw_z = self.controller.moveZAndWait(focus_z, timeout=10.0, check_tolerance=False)
         self.checkEncoderFocusReturn(raw_z, focus_z)
         self.encoder_focus_z = None
@@ -814,9 +829,8 @@ class TigerController(stageModule.StageModule):
         """Worker, with the Tiger mutex held. Do not interrupt a moving axis."""
         if not self.encoder_focus_return_pending:
             return
-        if any(self.controller.axisIsBusy(axis) for axis in "XYZ"):
-            raise tiger.TigerMoveError("Stage is still moving; cannot restore deferred encoder focus")
-        self.z_stage_fn.feedbackTarget(-self.controller.axesPositionStrict(("Z",))["z"])
+        # restoreEncoderFocusZ waits for Z, verifies XY and reads actual Z
+        # before commanding the standalone return.
         self.restoreEncoderFocusZ()
         self.encoder_focus_return_pending = False
         acquisitionTiming.event("encoder deferred focus returned", method="standalone")
@@ -842,17 +856,17 @@ class TigerController(stageModule.StageModule):
     def stopEncoderFilm(self):
         def finish_motion():
             if self.encoder_defer_focus_return and self.encoder_focus_z is not None:
-                # Stopping a scan can leave Z briefly busy. Wait for it to
-                # become idle rather than falling back to a standalone M Z.
-                # Keep focus lock and polling suspended until the next XYZ move.
-                self.waitForEncoderZIdle()
-                raw_z = self.controller.axesPositionStrict(("Z",))["z"]
-                self.z_stage_fn.feedbackTarget(-raw_z)
-                self.z_stage_fn.setHardwarePosition(raw_z)
-                self.z_stage_fn.zStagePosition.emit(-raw_z)
+                # Stop and speed restoration must be complete, but Z may
+                # still be busy. Do not poll or read Z here. Keep the saved
+                # target, focus lock and stage polling reserved until the
+                # next movement worker verifies idle and safe readback.
+                if self.encoder_scan.scan_started or self.encoder_scan.original_speed is not None:
+                    raise EncoderScanError("Encoder scan or its speed restoration is not complete")
+                self.z_stage_fn.feedbackTarget(-self.encoder_focus_z)
                 self.encoder_focus_return_pending = True
                 acquisitionTiming.event("encoder focus return deferred",
-                                        raw_target_z=self.encoder_focus_z, raw_z=raw_z)
+                                        raw_target_z=self.encoder_focus_z,
+                                        raw_z=None, awaiting_idle=True)
                 return
             self.restoreEncoderFocusZ()
         try:
@@ -1152,11 +1166,7 @@ class TigerController(stageModule.StageModule):
             self.z_stage_fn.invalidateEncoderRange()
             settings = self.stage_functionality.move_wait_settings
             if returning_focus:
-                if self.encoder_scan.scan_started or self.encoder_scan.original_speed is not None:
-                    raise EncoderScanError("Encoder scan or its speed restoration is not complete")
-                if any(self.controller.axisIsBusy(axis) for axis in "XYZ"):
-                    raise tiger.TigerMoveError("Stage is still moving; cannot start the combined focus return")
-                self.z_stage_fn.feedbackTarget(-self.controller.axesPositionStrict(("Z",))["z"])
+                self.verifyDeferredEncoderReturnReady()
                 pos = self.controller.moveXYZAndWait(
                     x, y, raw_z, **settings, check_z_tolerance=not use_saved_focus,
                     z_settle_time=0.080, z_first=True)

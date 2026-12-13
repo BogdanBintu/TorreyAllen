@@ -8,6 +8,7 @@
       <step_size_um type="float">0.3</step_size_um>
       <travel_distance_um type="float">12.0</travel_distance_um>
       <fps type="float">40.0</fps>
+	  <!-- The actual formula for start_offset_um is actually 2.56+v*v/1250+v/100 assuming default acceleration 625um/s**2 and F=10ms wait-->
       <start_offset_um type="float">3.0</start_offset_um>
     </encoder_scan>
   </tiger_controller>

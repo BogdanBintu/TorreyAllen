@@ -115,19 +115,28 @@ A manual Record, last movie, validation, or movie not followed by an XY
 move returns normally. If the next move does not arrive within 500 ms
 of film hardware completion, the watchdog requests a standalone return.
 A forced scan stop (2SCAN X=80) can leave Z briefly busy, even after
-restoring the positioning speed. For eligible movies, HAL waits for
-Z to become idle (up to 5 seconds) and verifies its actual position,
-without issuing a separate M Z. The saved focus position remains
-reserved for the next XYZ move. The wait is logged as
-`Tiger wait for Z idle after scan`; a timeout leaves focus suspended.
+restoring the positioning speed. For eligible movies, HAL completes
+the movie without an RS Z? poll or W Z readback, keeping the saved
+focus position, stage polling and focus lock reserved. The next XYZ
+worker waits for Z to become idle (up to 5 seconds), verifies XY is
+idle, and checks actual Z against the configured limits before sending
+either motion command. The watchdog and other standalone return paths
+perform the same verification. The Z display may retain its pre-scan
+value until the movement completes; it is not a fresh readback.
+The wait is logged as `Tiger wait for Z idle after scan`; a timeout
+leaves focus suspended and does not start XY or Z movement.
 A disconnect also requests that return. A motion failure does not cause
 a blind retry: the lock remains suspended until a verified return/move.
 Do not enable the optimization for a trajectory that is not physically
 safe at every intermediate Z.
 
 In the JSONL traces, `encoder focus return deferred` marks the deferred
-state and `encoder deferred focus returned` reports either method XYZ or
-standalone. A fused return is included in `XYZ move and wait` and hence
+state, with `awaiting_idle=True` and no actual Z readback. The
+`encoder deferred focus return ready` event reports actual and saved Z
+after the idle check, and `encoder deferred focus returned` reports
+either method XYZ or standalone. The idle wait is now before the
+combined move, inside `Tiger XYZ feedback move`. A fused return is
+included in `XYZ move and wait` and hence
 in `xy_hardware_move_ms` for the next FOV. It is not a second
 `restore_focus_z_ms` entry for the previous movie. The analyzer already
 counts both XY and XYZ move operations there. Compare the full FOV
