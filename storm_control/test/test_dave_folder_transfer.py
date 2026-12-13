@@ -2,7 +2,9 @@
 
 import contextlib
 import io
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -28,6 +30,8 @@ class DaveFolderTransferTests(unittest.TestCase):
         self.logs = []
         self.codes = []
         self.before_return = None
+        self.copy_logs = []
+        self.copy_nothing = False
 
         self.patch(transfer.tempfile, "tempdir", str(self.log_dir))
         self.patch(transfer.subprocess, "run", self.runRobocopy)
@@ -66,10 +70,14 @@ class DaveFolderTransferTests(unittest.TestCase):
             fp.write(b"Newer  15  source/data.bin\n")
             self.logs.append(Path(fp.name))
         else:
-            # Copy passes run silently: no per-file listing in the Dave console.
-            for option in transfer.QUIET_OPTIONS:
-                self.assertIn(option, command)
+            # Copy passes write their full output to a log, not the Dave console.
+            self.assertNotIn("/TEE", command)
+            self.assertTrue(any(arg.startswith("/UNILOG:") for arg in command))
+            self.copy_logs.append(next(arg[8:] for arg in command if arg.startswith("/UNILOG:")))
         code = self.codes.pop(0)
+        if not verification and code & 1 and not self.copy_nothing:
+            # Robocopy reported copied files: simulate them arriving.
+            shutil.copytree(self.source, self.target, symlinks=True, dirs_exist_ok=True)
         if self.before_return is not None:
             self.before_return(self.commands[-1], code)
         return subprocess.CompletedProcess(command, code)
@@ -298,6 +306,70 @@ class DaveFolderTransferTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             transfer.sync(str(self.root / "missing"), "", True)
         self.delete.assert_not_called()
+
+
+    # Independent file check before deletion (the 2026-12-12 Torrey incident:
+    # Robocopy reported nothing to copy and the source was deleted).
+    def test_robocopy_reporting_nothing_copied_cannot_delete(self):
+        (self.source / "sub").mkdir()
+        (self.source / "sub" / "tile_001.zarr").write_bytes(b"x" * 100)
+        with self.assertRaisesRegex(RuntimeError, r"2 of 2 source files are missing.*Source retained"):
+            self.sync([0, 0])
+        self.assertEqual(self.commands, ["copy", "verify"])
+        self.assertSourceRetained()
+        self.assertTrue((self.source / "sub" / "tile_001.zarr").exists())
+        self.assertTrue(Path(self.copy_logs[0]).exists(), "copy log kept for diagnosis")
+
+    def test_robocopy_claiming_copy_without_files_cannot_delete(self):
+        self.copy_nothing = True
+        with self.assertRaisesRegex(RuntimeError, "1 of 1 source files are missing"):
+            self.sync([1, 0])
+        self.assertSourceRetained()
+
+    def test_size_mismatch_at_destination_prevents_deletion(self):
+        self.copy_nothing = True
+        (self.target / "data.bin").write_bytes(b"truncated")
+        with self.assertRaisesRegex(RuntimeError, "1 differ in size"):
+            self.sync([1, 0])
+        self.assertSourceRetained()
+
+    def test_missing_file_report_lists_files(self):
+        with self.assertRaisesRegex(RuntimeError, r"Full list: (\S+\.txt)") as error:
+            self.sync([0, 0])
+        report = error.exception.args[0].split("Full list: ")[1].split(".txt")[0] + ".txt"
+        self.assertEqual(Path(report).read_text().splitlines(), ["missing\tdata.bin"])
+
+    def test_confirmed_files_are_reported_and_logs_removed(self):
+        (self.source / "sub").mkdir()
+        (self.source / "sub" / "b.bin").write_bytes(b"y" * 2048)
+        self.sync([1, 0])
+        self.assertEqual(self.commands, ["copy", "verify", "delete"])
+        self.assertIn("confirmed all 2 files (2.01 KB)", self.console.getvalue())
+        self.assertFalse(any(Path(log).exists() for log in self.copy_logs))
+
+    def test_link_inside_source_prevents_deletion(self):
+        (self.source / "linked").symlink_to(self.root, target_is_directory=True)
+        with self.assertRaisesRegex(RuntimeError, "link or placeholder"):
+            self.sync([1, 0])
+        self.assertSourceRetained()
+
+    def test_unreadable_source_folder_prevents_deletion(self):
+        if os.name == "nt" or os.geteuid() == 0:
+            self.skipTest("needs a non-root POSIX user to make a folder unreadable")
+        locked = self.source / "locked"
+        locked.mkdir()
+        (locked / "c.bin").write_bytes(b"z")
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o755)
+        with self.assertRaises(RuntimeError):
+            self.sync([1, 0])
+        self.assertSourceRetained()
+
+    def test_long_path_prefix_on_windows(self):
+        with mock.patch.object(transfer.os, "name", "nt"):
+            self.assertEqual(transfer._long_path(r"C:\data\run"), r"\\?\C:\data\run")
+            self.assertEqual(transfer._long_path(r"\\allen\share\run"), r"\\?\UNC\allen\share\run")
+            self.assertEqual(transfer._long_path(r"\\?\C:\x"), r"\\?\C:\x")
 
 
 if __name__ == "__main__":

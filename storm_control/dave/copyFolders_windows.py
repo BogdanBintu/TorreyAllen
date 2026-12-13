@@ -11,7 +11,7 @@ import tempfile
 import time
 
 
-COPY_OPTIONS = ("/S", "/NOOFFLOAD", "/MT:32", "/TEE")
+COPY_OPTIONS = ("/S", "/NOOFFLOAD", "/MT:32")
 QUIET_OPTIONS = ("/NJH", "/NJS", "/NFL", "/NDL", "/NC", "/NS", "/NP")
 RETRY_OPTIONS = ("/R:2", "/W:5")
 VERIFY_OPTIONS = ("/L", "/FP", "/TS", "/BYTES", "/NP")
@@ -110,12 +110,103 @@ def _delete_folder(source_path):
         os.rmdir(source_path)
 
 
+def _long_path(path):
+    """Extended-length form on Windows so deep data folders are not skipped."""
+    if os.name != "nt" or path.startswith("\\\\?\\"):
+        return path
+    if path.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + path[2:]
+    return "\\\\?\\" + path
+
+
+def _format_bytes(size):
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if size < 1024 or unit == "TB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.2f} {unit}"
+        size /= 1024.0
+
+
+def _source_inventory(source_path):
+    """Every file under source_path as {relative path: size}.
+
+    Unreadable folders raise instead of being skipped. Links, junctions and
+    placeholder (reparse-point) files raise too: their data may not be on
+    this disk, so the folder is not safe to delete.
+    """
+    files = {}
+    pending = [""]
+    while pending:
+        relative_dir = pending.pop()
+        with os.scandir(_long_path(os.path.join(source_path, relative_dir))) as entries:
+            for entry in entries:
+                relative = os.path.join(relative_dir, entry.name)
+                info = entry.stat(follow_symlinks=False)
+                if (entry.is_symlink() or
+                        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                    raise RuntimeError(f"Source contains a link or placeholder file ({relative}); "
+                                       "not deleting it")
+                if stat.S_ISDIR(info.st_mode):
+                    pending.append(relative)
+                elif stat.S_ISREG(info.st_mode):
+                    files[relative] = info.st_size
+                else:
+                    raise RuntimeError(f"Source contains an unsupported item ({relative}); not deleting it")
+    return files
+
+
+def _confirm_destination_has_source(source_path, target_path):
+    """Independent of Robocopy: every source file must be at the destination
+    with the same size, or the source is kept."""
+    files = _source_inventory(source_path)
+    missing, different = [], []
+    for relative, size in sorted(files.items()):
+        try:
+            info = os.stat(_long_path(os.path.join(target_path, relative)))
+        except FileNotFoundError:
+            missing.append(relative)
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_size != size:
+            different.append(relative)
+    if missing or different:
+        with tempfile.NamedTemporaryFile(prefix="dave-transfer-missing-", suffix=".txt",
+                                         mode="w", encoding="utf-8", delete=False) as report:
+            for relative in missing:
+                report.write(f"missing\t{relative}\n")
+            for relative in different:
+                report.write(f"different size\t{relative}\n")
+        examples = ", ".join((missing + different)[:3])
+        raise RuntimeError(f"{len(missing)} of {len(files)} source files are missing and "
+                           f"{len(different)} differ in size at the destination (e.g. {examples}). "
+                           f"Source retained. Full list: {report.name}")
+    total = sum(files.values())
+    print(f"Dave: confirmed all {len(files)} files ({_format_bytes(total)}) are at the destination.",
+          flush=True)
+    return len(files), total
+
+
 def _copy_folder(command):
-    # Quiet options suppress the per-file listing; Robocopy still prints errors.
-    result = subprocess.run([*command, *QUIET_OPTIONS])
+    # Write Robocopy's full output to a log instead of the Dave console. Keep
+    # the log when anything goes wrong so the transfer can be diagnosed.
+    with tempfile.NamedTemporaryFile(prefix="dave-robocopy-copy-", suffix=".log",
+                                     delete=False) as log:
+        log_path = log.name
+    try:
+        result = subprocess.run([*command, "/NP", f"/UNILOG:{log_path}"])
+    except OSError as error:
+        raise RuntimeError(f"Could not run Robocopy: {error}") from error
     # Bits 1 and 2 indicate copied files and destination extras. Bit 4 is a mismatch.
     if not 0 <= result.returncode <= 3:
-        raise RuntimeError(f"Robocopy copy failed or found mismatches (exit code {result.returncode})")
+        raise RuntimeError(f"Robocopy copy failed or found mismatches (exit code {result.returncode}). "
+                           f"Log: {log_path}")
+    return log_path
+
+
+def _remove_logs(log_paths):
+    for log_path in log_paths:
+        try:
+            os.unlink(log_path)
+        except OSError:
+            pass
 
 
 def _verify_folder(command):
@@ -147,9 +238,11 @@ def _check_transfer_folders(source_path, target_path, source_info, target_info):
 
 
 def _verify_and_repair(command, source_path, target_path, source_info, target_info,
-                       timing=None):
+                       timing=None, copy_logs=None):
     if timing is None:
         timing = TransferTiming()
+    if copy_logs is None:
+        copy_logs = []
     for attempt in range(VERIFY_REPAIR_PASSES + 1):
         with timing.phase("check"):
             _check_transfer_folders(source_path, target_path, source_info, target_info)
@@ -183,7 +276,7 @@ def _verify_and_repair(command, source_path, target_path, source_info, target_in
                 _check_transfer_folders(source_path, target_path, source_info, target_info)
             timing.repair_passes += 1
             with timing.phase("copy"):
-                _copy_folder(command)
+                copy_logs.append(_copy_folder(command))
         else:
             raise RuntimeError(f"Robocopy verification failed (exit code {code}). "
                                f"Source retained. Verification log: {log_path}")
@@ -231,17 +324,23 @@ def _sync(source_path, target_path, delete_source, timing):
         print("Dave: using two-second timestamp comparison (/FFT) for UNC transfer.", flush=True)
     command = ["robocopy", source_path, target_path, *copy_options, *RETRY_OPTIONS]
     with timing.phase("copy"):
-        _copy_folder(command)
+        copy_logs = [_copy_folder(command)]
 
     if delete_source:
         # Recheck metadata before purging in case any files changed during the copy.
         _verify_and_repair(command, source_path, target_path, source_info, target_info,
-                           timing)
-        print(f"Dave: verification passed for {source_path}. Deleting source folder.", flush=True)
+                           timing, copy_logs)
         with timing.phase("check"):
+            # Robocopy's own report is not enough to delete data: check every file.
+            try:
+                _confirm_destination_has_source(source_path, target_path)
+            except (OSError, RuntimeError) as error:
+                raise RuntimeError(f"{error}. Robocopy copy log: {', '.join(copy_logs)}") from error
             _check_transfer_folders(source_path, target_path, source_info, target_info)
+        print(f"Dave: verification passed for {source_path}. Deleting source folder.", flush=True)
         with timing.phase("delete"):
             _delete_folder(source_path)
+    _remove_logs(copy_logs)
 
 
 def _delete_only(source_path, delete_source, timing):
