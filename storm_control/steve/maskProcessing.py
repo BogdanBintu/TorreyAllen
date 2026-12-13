@@ -151,3 +151,25 @@ def order_positions(xy, start=(0.0, 0.0), *, grid_step_um=None):
     xy = np.roll(xy, -int(first), axis=0)
     # Preserve the old repeat of the first two fields, safely for one field too.
     return np.round(np.concatenate((xy, xy[:2]), axis=0), 2)
+
+
+def split_position_routes(routes, number_of_sets):
+    """Keep per-mask routes for 1; otherwise partition their ordered union.
+
+    The routes are already optimized. Concatenate in mask order without
+    changing any coordinates, reoptimizing, dropping repeated positions, or
+    adding new closing positions. Sizes differ by at most one.
+    """
+    if (isinstance(number_of_sets, bool) or
+            not isinstance(number_of_sets, (int, np.integer)) or number_of_sets < 1):
+        raise ValueError("Number of position sets must be a positive integer")
+    if number_of_sets == 1:
+        return routes
+    nonempty = [route for route in routes if len(route)]
+    if not nonempty:
+        return []
+    total = sum(len(route) for route in nonempty)
+    if number_of_sets > total:
+        raise ValueError("Cannot split {} positions into {} nonempty sets"
+                         .format(total, number_of_sets))
+    return np.array_split(np.concatenate(nonempty, axis=0), number_of_sets)

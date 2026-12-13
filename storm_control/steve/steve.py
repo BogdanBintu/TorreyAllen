@@ -214,6 +214,15 @@ class Window(QtWidgets.QMainWindow):
 
     def finishMaskSession(self, masks, preview):
         self.im_msk = masks
+        number_of_sets = 1
+        if masks:
+            number_of_sets, accepted = QtWidgets.QInputDialog.getInt(
+                self, "Split positions",
+                "Number of sets (1 = normal, separate file per mask):",
+                1, 1, 2147483647, 1)
+            if not accepted:
+                self.statusBar().showMessage("Make Mask: position export canceled.", 10000)
+                return
         overlap = 0.95
         routes = []
         for index, mask in enumerate(masks, start=1):
@@ -227,6 +236,21 @@ class Window(QtWidgets.QMainWindow):
                 xy, grid_step_um=preview.target_fov_um * overlap))
             print("Make Mask {}: routing completed in {:.2f} s."
                   .format(index, time.perf_counter() - t0), flush=True)
+        total = sum(len(route) for route in routes)
+        if 0 < total < number_of_sets:
+            # Reject empty sets rather than silently dropping files or
+            # re-running the expensive route calculation.
+            number_of_sets, accepted = QtWidgets.QInputDialog.getInt(
+                self, "Split positions",
+                "Only {} positions selected. Choose a valid number of sets:"
+                .format(total), 1, 1, total, 1)
+            if not accepted:
+                self.statusBar().showMessage("Make Mask: position export canceled.", 10000)
+                return
+        routes = maskProcessing.split_position_routes(routes, number_of_sets)
+        if number_of_sets > 1 and routes:
+            print("Make Mask: split {} ordered positions into {} consecutive sets."
+                  .format(total, len(routes)), flush=True)
         directory = self.snapshot_directory
         if any(len(route) for route in routes):
             os.makedirs(directory, exist_ok=True)

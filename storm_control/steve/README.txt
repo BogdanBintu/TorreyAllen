@@ -71,6 +71,14 @@ For large masks, graphics and position-list entries are appended in a
 batch, with the scene bounding rectangle calculated once per mask.
 The Steve console reports separate selection, routing, file-write and
 GUI insertion durations so a slow phase can be identified.
+After the mask editor closes, Steve prompts for the number of position
+sets. The default 1 preserves the existing per-mask files. For k > 1,
+all optimized mask routes are concatenated in their existing order and
+split into k consecutive nonempty chunks with sizes differing by at most
+one. The existing coordinates and repeated fields are preserved; no extra
+closing fields are added at chunk boundaries. Cancel skips the export.
+Only the files being generated are overwritten; older pos_*.txt files
+outside the current output set are not deleted.
 
 Adding Modules
 --------------
