@@ -80,23 +80,29 @@ class SteveItemsStore(object):
         This will add the SteveItem to our data store and also to the
         QGraphicsScene if this is a graphical SteveItem.
         """
-        #assert not (item.getItemID() in self.items)
-        if item.getItemID() not in self.items:
+        self.addItems((item,))
+
+    def addItems(self, items):
+        """Insert a batch, recalculating scene bounds once instead of O(N)
+        times. Preserve the same item IDs and graphics insertion order."""
+        graphics_added = False
+        for item in items:
+            if item.getItemID() in self.items:
+                continue
             self.items[item.getItemID()] = item
             gi = item.getGraphicsItem()
             if gi is not None:
                 self.q_scene.addItem(gi)
-
-                # Recalculate scene bounding box. We maintain a rather large
-                # (8000 pixel) bounding box.
-                bd_rect = self.q_scene.itemsBoundingRect()
-
-                bd_rect.setBottom(bd_rect.bottom() + self.margin)
-                bd_rect.setLeft(bd_rect.left() - self.margin)
-                bd_rect.setRight(bd_rect.right() + self.margin)
-                bd_rect.setTop(bd_rect.top() - self.margin)
-
-                self.q_scene.setSceneRect(bd_rect)
+                graphics_added = True
+        if graphics_added:
+            # Recalculate scene bounding box. We maintain a rather large
+            # (8000 pixel) bounding box.
+            bd_rect = self.q_scene.itemsBoundingRect()
+            bd_rect.setBottom(bd_rect.bottom() + self.margin)
+            bd_rect.setLeft(bd_rect.left() - self.margin)
+            bd_rect.setRight(bd_rect.right() + self.margin)
+            bd_rect.setTop(bd_rect.top() - self.margin)
+            self.q_scene.setSceneRect(bd_rect)
 
     def addLoader(self, loader_name, loader_fn):
         """

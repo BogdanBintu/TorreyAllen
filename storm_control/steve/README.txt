@@ -67,6 +67,10 @@ The resulting cycle is opened at the field nearest the existing start
 coordinate; the previous intentional repeat of the first two fields is
 preserved. pos_*.txt and newly added Steve positions use the same order.
 The status bar reports "Moore + penalized 3-opt" after completion.
+For large masks, graphics and position-list entries are appended in a
+batch, with the scene bounding rectangle calculated once per mask.
+The Steve console reports separate selection, routing, file-write and
+GUI insertion durations so a slow phase can be identified.
 
 Adding Modules
 --------------

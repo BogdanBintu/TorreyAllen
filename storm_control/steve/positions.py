@@ -125,13 +125,18 @@ class Positions(QtWidgets.QListView):
         self.item_store.addLoader(PositionItem.data_type, PositionItemLoader())
 
     def addPosition(self, pos, z_um = None):
-        # Add to our item store.
-        position_item = PositionItem(pos, z_um=z_um)
-        self.item_store.addItem(position_item)
+        self.addPositions(((pos, z_um),))
 
-        # Also add to this views model.
-        positions_standard_item = PositionsStandardItem(position_item = position_item)
-        self.position_list_model.appendRow(positions_standard_item)
+    def addPositions(self, positions):
+        """Append (coord.Point, optional Z) pairs in route order as a batch."""
+        position_items = [PositionItem(pos, z_um=z_um) for pos, z_um in positions]
+        if not position_items:
+            return
+        standard_items = [PositionsStandardItem(position_item=item)
+                          for item in position_items]
+        self.item_store.addItems(position_items)
+        # One rowsInserted notification rather than one per acquired FOV.
+        self.position_list_model.invisibleRootItem().appendRows(standard_items)
 
         self.updateTitle()
 
@@ -280,6 +285,7 @@ class Positions(QtWidgets.QListView):
             super().keyPressEvent(event)
 
     def loadPositions(self, filename):
+        new_positions = []
         with open(filename) as fp:
             for line in fp:
                 try:
@@ -287,9 +293,10 @@ class Positions(QtWidgets.QListView):
                     if len(values) not in (2, 3) or not all(math.isfinite(value) for value in values):
                         continue
                     z_um = values[2] if len(values) == 3 else None
-                    self.addPosition(coord.Point(values[0], values[1], "um"), z_um=z_um)
+                    new_positions.append((coord.Point(values[0], values[1], "um"), z_um))
                 except ValueError:
                     pass
+        self.addPositions(new_positions)
 
     def mosaicLoaded(self):
         # Clear the current positions model. We need to do this otherwise

@@ -7,6 +7,7 @@ Hazen 10/18
 
 import os
 import sys
+import time
 #import re
 from PyQt5 import QtCore, QtGui, QtWidgets
 
@@ -214,9 +215,18 @@ class Window(QtWidgets.QMainWindow):
     def finishMaskSession(self, masks, preview):
         self.im_msk = masks
         overlap = 0.95
-        routes = [maskProcessing.order_positions(
-            maskProcessing.candidate_positions(mask, preview, overlap=overlap),
-            grid_step_um=preview.target_fov_um * overlap) for mask in masks]
+        routes = []
+        for index, mask in enumerate(masks, start=1):
+            t0 = time.perf_counter()
+            print("Make Mask {}: selecting FOVs...".format(index), flush=True)
+            xy = maskProcessing.candidate_positions(mask, preview, overlap=overlap)
+            print("Make Mask {}: selected {} FOVs in {:.2f} s; running Moore + 3-opt..."
+                  .format(index, len(xy), time.perf_counter() - t0), flush=True)
+            t0 = time.perf_counter()
+            routes.append(maskProcessing.order_positions(
+                xy, grid_step_um=preview.target_fov_um * overlap))
+            print("Make Mask {}: routing completed in {:.2f} s."
+                  .format(index, time.perf_counter() - t0), flush=True)
         directory = self.snapshot_directory
         if any(len(route) for route in routes):
             os.makedirs(directory, exist_ok=True)
@@ -225,12 +235,18 @@ class Window(QtWidgets.QMainWindow):
             if not len(route):
                 continue
             filename = os.path.join(directory, "pos_{}.txt".format(index))
+            t0 = time.perf_counter()
             with open(filename, "w") as handle:
                 for x, y in route:
                     handle.write("{:.2f},{:.2f}\n".format(x, y))
-            for x, y in route:
-                self.positions.addPosition(coord.Point(float(x), float(y), "um"))
-                count += 1
+            print("Make Mask {}: saved {} ({:.2f} s); updating Steve..."
+                  .format(index, filename, time.perf_counter() - t0), flush=True)
+            t0 = time.perf_counter()
+            self.positions.addPositions(
+                (coord.Point(float(x), float(y), "um"), None) for x, y in route)
+            count += len(route)
+            print("Make Mask {}: added {} positions in {:.2f} s."
+                  .format(index, len(route), time.perf_counter() - t0), flush=True)
         self.statusBar().showMessage("Make Mask: Moore + penalized 3-opt; added {} positions.".format(count), 10000)
 
     def addpositions_mask(self):
