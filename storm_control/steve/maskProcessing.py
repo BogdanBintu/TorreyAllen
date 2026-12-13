@@ -124,7 +124,7 @@ def candidate_positions(mask, mosaic, overlap=0.95):
             for extent, spacing in zip(mosaic.extent_um, step)]
     selected = []
     for row, x in enumerate(axes[0]):
-        # Serpentine order is also a bounded-memory route for large selections.
+        # Enumeration only; order_positions reorders every mask after selection.
         y_axis = axes[1] if row % 2 == 0 else axes[1][::-1]
         for y in y_axis:
             center = np.array([x, y])
@@ -137,48 +137,16 @@ def candidate_positions(mask, mosaic, overlap=0.95):
     return np.asarray(selected, dtype=float).reshape((-1, 2))
 
 
-def order_positions(xy, start=(0.0, 0.0), optimize_limit=250):
-    """Keep the old greedy/2-opt route for small masks; bound large-mask work.
+def order_positions(xy, start=(0.0, 0.0), *, grid_step_um=None):
+    """Order every mask using a Moore seed and penalized 3-opt, at any size."""
+    from storm_control.steve import maskRouting
 
-    All candidate locations are retained. Large inputs arrive in serpentine
-    grid order and avoid the old quadratic list of every possible edge.
-    """
     xy = np.asarray(xy, dtype=float).reshape((-1, 2))
     if not len(xy):
         return xy
-    if 3 < len(xy) <= optimize_limit:
-        points = [complex(x, y) for x, y in xy]
-        endpoints = {point: [point] for point in points}
-        edges = sorted(((abs(a - b), i, j) for i, a in enumerate(points)
-                        for j, b in enumerate(points) if i < j), key=lambda edge: edge[0])
-        tour = points
-        for _, i, j in edges:
-            a, b = points[i], points[j]
-            if a in endpoints and b in endpoints and endpoints[a] != endpoints[b]:
-                left, right = endpoints[a], endpoints[b]
-                if left[-1] != a:
-                    left.reverse()
-                if right[0] != b:
-                    right.reverse()
-                left.extend(right)
-                del endpoints[a], endpoints[b]
-                endpoints[left[0]] = endpoints[left[-1]] = left
-                if len(left) == len(points):
-                    tour = left
-                    break
-        # Bound refinement to prevent a large selection from blocking closure.
-        for _ in range(20):
-            improved = False
-            for length in range(len(tour), 1, -1):
-                for i in range(len(tour) - length + 1):
-                    j = i + length
-                    a, b, c, d = tour[i - 1], tour[i], tour[j - 1], tour[j % len(tour)]
-                    if abs(a - b) + abs(c - d) > abs(a - c) + abs(b - d) + 1.0e-9:
-                        tour[i:j] = reversed(tour[i:j])
-                        improved = True
-            if not improved:
-                break
-        xy = np.asarray([(point.real, point.imag) for point in tour])
+    if not np.isfinite(xy).all():
+        raise ValueError("Mask stage positions must be finite")
+    xy = xy[maskRouting.optimize_route(xy, grid_step_um=grid_step_um)]
     first = np.argmin(np.sum((xy - np.asarray(start)) ** 2, axis=1))
     xy = np.roll(xy, -int(first), axis=0)
     # Preserve the old repeat of the first two fields, safely for one field too.

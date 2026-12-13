@@ -213,8 +213,10 @@ class Window(QtWidgets.QMainWindow):
 
     def finishMaskSession(self, masks, preview):
         self.im_msk = masks
-        routes = [maskProcessing.order_positions(maskProcessing.candidate_positions(mask, preview))
-                  for mask in masks]
+        overlap = 0.95
+        routes = [maskProcessing.order_positions(
+            maskProcessing.candidate_positions(mask, preview, overlap=overlap),
+            grid_step_um=preview.target_fov_um * overlap) for mask in masks]
         directory = self.snapshot_directory
         if any(len(route) for route in routes):
             os.makedirs(directory, exist_ok=True)
@@ -229,7 +231,7 @@ class Window(QtWidgets.QMainWindow):
             for x, y in route:
                 self.positions.addPosition(coord.Point(float(x), float(y), "um"))
                 count += 1
-        self.statusBar().showMessage("Make Mask: added {} positions.".format(count), 10000)
+        self.statusBar().showMessage("Make Mask: Moore + penalized 3-opt; added {} positions.".format(count), 10000)
 
     def addpositions_mask(self):
         # Compatibility entry point for an older custom Napari close hook.

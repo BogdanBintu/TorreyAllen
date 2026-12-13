@@ -48,6 +48,26 @@ menu of options. In addition there are a number of "secret" keys:
     <w,s> - Increment / decrement cell value.
 
 
+Make Mask: position ordering
+----------------------------
+
+On completion of a Make Mask session, Steve generates the same acquisition
+grid in calibrated stage microns as before. Each mask is reordered using
+Moore (closed space-filling) curves on the grid, followed by penalized
+2-opt and 3-opt refinement. A long move of length d has cost
+d + 4 * max(0, d - h)^2 / h, where h is the larger calibrated grid step.
+This discourages large moves without discarding any selected FOV.
+Up to three distinct Moore seeds are refined, using spatial nearest
+neighbors and a bounded number of passes. There is no 250-FOV cutoff or
+serpentine fallback. The heuristic is not a guaranteed globally optimal
+tour or a hard maximum-distance constraint, especially for disconnected
+masks. No full bounding-grid or dense pairwise-distance matrix is allocated.
+
+The resulting cycle is opened at the field nearest the existing start
+coordinate; the previous intentional repeat of the first two fields is
+preserved. pos_*.txt and newly added Steve positions use the same order.
+The status bar reports "Moore + penalized 3-opt" after completion.
+
 Adding Modules
 --------------
 
