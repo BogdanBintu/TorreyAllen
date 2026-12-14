@@ -61,7 +61,9 @@ class UC480QPDCameraFunctionality(hardwareModule.BufferedFunctionality, lockModu
         return 2
 
     def getOffsetMetric(self):
-        return self.camera.offset_metric
+        # Includes the spot choice (e.g. lower_corners_left) so calibrations
+        # are recorded with, and checked against, the spots actually used.
+        return self.camera.offset_metric_name
         
     def getOffset(self):
         #
@@ -162,6 +164,7 @@ class UC480Camera(hardwareModule.HardwareModule):
                                                        sigma = configuration.get("sigma"),
                                                        transpose = configuration.get("transpose", False),
                                                        offset_metric = configuration.get("offset_metric", "horizontal"),
+                                                       offset_spots = configuration.get("offset_spots", "both"),
                                                        x_width = configuration.get("x_width"),
                                                        y_width = configuration.get("y_width"))
             
@@ -179,6 +182,7 @@ class UC480Camera(hardwareModule.HardwareModule):
                                                      sigma = configuration.get("sigma"),
                                                      transpose = configuration.get("transpose", False),
                                                      offset_metric = configuration.get("offset_metric", "horizontal"),
+                                                     offset_spots = configuration.get("offset_spots", "both"),
                                                      x_width = configuration.get("x_width"),
                                                      y_width = configuration.get("y_width"))
 
@@ -194,6 +198,7 @@ class UC480Camera(hardwareModule.HardwareModule):
                                                         sigma = configuration.get("sigma"),
                                                         transpose = configuration.get("transpose", False),
                                                         offset_metric = configuration.get("offset_metric", "horizontal"),
+                                                        offset_spots = configuration.get("offset_spots", "both"),
                                                         x_width = configuration.get("x_width"),
                                                         y_width = configuration.get("y_width"))
             

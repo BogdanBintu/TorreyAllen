@@ -586,6 +586,10 @@
                 <use_storm_analysis type="boolean">True</use_storm_analysis>
                 <!-- horizontal, euclidean, lower_corners or upper_corners -->
                 <offset_metric type="string">lower_corners</offset_metric>
+                <!-- Spots used for the offset: both, left or right. One spot works with
+                    horizontal, lower_corners or upper_corners (not euclidean). Changing this
+                    needs a new calibration, which is then recorded as e.g. lower_corners_left. -->
+                <offset_spots type="string">right</offset_spots>
                 <units_to_microns type="float">0.1</units_to_microns> 
                 <pixel_clock type="int">5</pixel_clock>
                 <!-- Units_to microns: 0.25-25X,0.05 negative is because in the current setup the spots 
@@ -619,12 +623,14 @@
                         <sample_timeout_s type="float">2.0</sample_timeout_s>
                     </bracketed_z>
                     <calibrated_z>
-                        <moving_average_window type="int">7</moving_average_window>
+                        <moving_average_window type="int">15</moving_average_window>
                         <!-- Metric used when these Z versus IR-offset pairs were measured. -->
-						<!-- lower_corners, upper_corners, euclidean, or horizontal -->
+						<!-- lower_corners, upper_corners, euclidean, or horizontal. For a one-spot
+						     calibration add _left or _right, e.g. lower_corners_left. A calibration
+						     CSV's offset_metric column overrides this value. -->
                         <offset_metric type="string">lower_corners</offset_metric>
                         <!-- JSON array of measured [HAL Z in microns, displayed IR offset in nm] pairs. -->
-                        <calibration_points type="string">C:\TorreyAllen\bats\focus_calibration.csv</calibration_points>
+                        <calibration_points type="string">C:\TorreyAllen\bats\focus_calibrationV4.csv</calibration_points>
                         <tolerance_um type="float">0.75</tolerance_um>
                     </calibrated_z>
                     <find_sum>

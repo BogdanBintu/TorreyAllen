@@ -93,6 +93,24 @@ def loadDLL(dll_name):
     pass
 
 
+OFFSET_METRICS = ("horizontal", "euclidean", "lower_corners", "upper_corners")
+OFFSET_SPOTS = ("both", "left", "right")
+
+
+def offsetMetricName(offset_metric, offset_spots = "both"):
+    """
+    The name recorded with, and checked against, a Z calibration.
+
+    Offsets measured from one spot are not interchangeable with offsets
+    measured from both, so a one-spot choice is part of the name, for
+    example lower_corners_left. Both spots keep the plain metric name, so
+    existing calibration files stay valid.
+    """
+    if offset_spots == "both":
+        return offset_metric
+    return "{}_{}".format(offset_metric, offset_spots)
+
+
 
 class Camera(Handle):
     """
@@ -266,6 +284,10 @@ class CameraQPD(object):
     The distance between these spots is fit and the difference between this distance and the
     zero distance is returned as the focus lock offset. The maximum value of the camera
     pixels is returned as the focus lock sum.
+
+    offset_spots chooses which spots the offset uses: "both" (default),
+    or only the "left" or "right" spot. Both spots are still fit so the
+    display shows them, but with one spot the other may be missing.
     """
     def __init__(self,
                  allow_single_fits = False,
@@ -279,13 +301,22 @@ class CameraQPD(object):
                  y_width = None,
                  transpose = False,
                  offset_metric = "horizontal",
+                 offset_spots = "both",
                  **kwds):
         super().__init__(**kwds)
 
         self.offset_metric = offset_metric.strip().lower()
-        if self.offset_metric not in ("horizontal", "euclidean", "lower_corners", "upper_corners"):
+        if self.offset_metric not in OFFSET_METRICS:
             raise ValueError("Unknown IR offset_metric {!r}. Use horizontal, euclidean, lower_corners or upper_corners.".format(
                 offset_metric))
+        self.offset_spots = offset_spots.strip().lower()
+        if self.offset_spots not in OFFSET_SPOTS:
+            raise ValueError("Unknown IR offset_spots {!r}. Use both, left or right.".format(offset_spots))
+        if self.offset_metric == "euclidean" and self.offset_spots != "both":
+            raise ValueError("The euclidean IR offset_metric is the distance between the spots, "
+                             "so it needs offset_spots = both.")
+        self.offset_metric_name = offsetMetricName(self.offset_metric, self.offset_spots)
+        self.spot_good = {"left": False, "right": False}
         self.allow_single_fits = allow_single_fits
         self.background = background
         self.background_reference = None
@@ -334,7 +365,8 @@ class CameraQPD(object):
         self.zero_dist = 0.5 * fit_width
         if self.offset_metric in ("lower_corners", "upper_corners"):
             # Mean corner distance for a nominal pair centered vertically,
-            # one quarter of the image width in from either side.
+            # one quarter of the image width in from either side. This is
+            # also the corner distance of either spot alone.
             self.zero_dist = math.hypot((fit_width - 1) / 4.0, (fit_height - 1) / 2.0)
 
     def adjustAOI(self, dx, dy):
@@ -376,6 +408,7 @@ class CameraQPD(object):
         self.y_off1 = 0.0
         self.x_off2 = 1.0e-6
         self.y_off2 = 0.0
+        self.spot_good = {"left": False, "right": False}
 
         total_good = 0
         use_2d = self.offset_metric != "horizontal"
@@ -390,6 +423,7 @@ class CameraQPD(object):
         dist1 = 0.0
         if (power1 > 0.0):
             total_good += 1
+            self.spot_good["left"] = True
             x = numpy.arange(data_ave.size)
             self.y_off1 = numpy.sum(x * data_ave) / power1 - self.half_x
             dist1 = abs(self.y_off1)
@@ -404,6 +438,7 @@ class CameraQPD(object):
         dist2 = 0.0
         if (power2 > 0.0):
             total_good += 1
+            self.spot_good["right"] = True
             x = numpy.arange(data_ave.size)
             self.y_off2 = numpy.sum(x * data_ave) / power2
             dist2 = abs(self.y_off2)
@@ -417,29 +452,69 @@ class CameraQPD(object):
         
         return [total_good, dist1, dist2]
 
+    def spotCenter(self, side, width, height):
+        """
+        Return the full-image (column, row) of the left or right fit, or
+        None if it is not inside its own half of the image.
+        """
+        # The fitters store row offsets in x_off and column offsets in
+        # y_off. Convert the half-image fit to full-image (column, row).
+        if side == "left":
+            x, y = self.half_x + self.y_off1, self.half_y + self.x_off1
+            in_half = 0.0 <= x < self.half_x
+        else:
+            x, y = self.half_x + self.y_off2, self.half_y + self.x_off2
+            in_half = self.half_x <= x < width
+        if in_half and 0.0 <= y < height:
+            return x, y
+        return None
+
+    def cornerDistance(self, side, center, width, height):
+        """Distance in pixels from a spot to its own lower or upper corner."""
+        corner_x = 0 if side == "left" else width - 1
+        corner_y = height - 1 if self.offset_metric == "lower_corners" else 0
+        return math.hypot(center[0] - corner_x, center[1] - corner_y)
+
     def twoSpotDistance(self, data, dist1, dist2):
         """Return the chosen distance in pixels for two valid spot centers."""
         if self.offset_metric == "horizontal":
             return dist1 + dist2
 
         height, width = data.shape
-        # The fitters store row offsets in x_off and column offsets in
-        # y_off. Convert both half-image fits to full-image (column, row).
-        left_x = self.half_x + self.y_off1
-        right_x = self.half_x + self.y_off2
-        left_y = self.half_y + self.x_off1
-        right_y = self.half_y + self.x_off2
-        if not (0.0 <= left_x < self.half_x <= right_x < width and
-                0.0 <= left_y < height and 0.0 <= right_y < height):
+        left = self.spotCenter("left", width, height)
+        right = self.spotCenter("right", width, height)
+        if left is None or right is None:
             return None
 
         if self.offset_metric == "euclidean":
-            return math.hypot(right_x - left_x, right_y - left_y)
+            return math.hypot(right[0] - left[0], right[1] - left[1])
 
-        corner_y = height - 1 if self.offset_metric == "lower_corners" else 0
-        left_distance = math.hypot(left_x, left_y - corner_y)
-        right_distance = math.hypot(width - 1 - right_x, right_y - corner_y)
-        return 0.5 * (left_distance + right_distance)
+        return 0.5 * (self.cornerDistance("left", left, width, height) +
+                      self.cornerDistance("right", right, width, height))
+
+    def singleSpotDistance(self, data, dist1, dist2):
+        """
+        Return the chosen distance in pixels from the spot picked with
+        offset_spots alone, or None if that spot was not fit. The value is
+        on the same scale as the two-spot distance, so zero_dist and
+        units_to_microns keep their meaning.
+        """
+        side = self.offset_spots
+        if not self.spot_good[side]:
+            return None
+
+        if self.offset_metric == "horizontal":
+            # The two-spot value adds each spot's distance from the
+            # mid-line, so double the distance of the one spot.
+            distance = 2.0 * (dist1 if side == "left" else dist2)
+            return distance if math.isfinite(distance) else None
+
+        height, width = data.shape
+        center = self.spotCenter(side, width, height)
+        if center is None:
+            return None
+        # The two-spot value is the mean of the two corner distances.
+        return self.cornerDistance(side, center, width, height)
 
     def getImage(self):
         return [self.image, self.x_off1, self.y_off1, self.x_off2, self.y_off2, self.sigma]
@@ -514,7 +589,9 @@ class CameraQPD(object):
         """
         Returns [power, offset, is_good]
         With fit details, append whether a new frame arrived and the
-        average offset from frames with two fitted spots.
+        average offset from frames with two fitted spots. When
+        offset_spots picks one spot, frames where that spot was fit
+        count as complete readings here.
         """
         power_total = 0.0
         offset_total = 0.0
@@ -604,6 +681,15 @@ class CameraQPD(object):
         if (total_good == 0):
             return [power, 0.0, 0.0]
 
+        # Only one chosen spot is used. The other spot may be missing or
+        # badly fit. A good reading of the chosen spot is a complete
+        # measurement, so it gets the same weight as two good fits.
+        elif self.offset_spots != "both":
+            distance = self.singleSpotDistance(data, dist1, dist2)
+            if distance is None:
+                return [power, 0.0, 0.0]
+            return [power, 2.0, 2.0 * (distance - self.zero_dist)]
+
         # One good fit.
         elif (total_good == 1):
             if self.allow_single_fits and self.offset_metric == "horizontal":
@@ -640,6 +726,7 @@ class CameraQPDCorrFit(CameraQPD):
         self.y_off1 = 0.0
         self.x_off2 = 0.0
         self.y_off2 = 0.0
+        self.spot_good = {"left": False, "right": False}
 
         if self.fit_hl is None:
             roi_size = int(3.0 * self.sigma)
@@ -654,6 +741,7 @@ class CameraQPDCorrFit(CameraQPD):
         [x1, y1, status] = self.fit_hl.findFitPeak(data[:,:self.half_x])
         if status:
             total_good += 1
+            self.spot_good["left"] = True
             self.x_off1 = x1 - self.half_y
             self.y_off1 = y1 - self.half_x
             dist1 = abs(self.y_off1)
@@ -661,6 +749,7 @@ class CameraQPDCorrFit(CameraQPD):
         [x2, y2, status] = self.fit_hr.findFitPeak(data[:,self.right_fit_start:])
         if status:
             total_good += 1
+            self.spot_good["right"] = True
             self.x_off2 = x2 - self.half_y
             self.y_off2 = y2
             dist2 = abs(self.y_off2)
@@ -694,6 +783,7 @@ class CameraQPDSAFit(CameraQPD):
         self.y_off1 = 0.0
         self.x_off2 = 0.0
         self.y_off2 = 0.0
+        self.spot_good = {"left": False, "right": False}
 
         if self.fit_hl is None:
             self.fit_hl = saLPF.LockPeakFinder(offset = 5.0,
@@ -707,6 +797,7 @@ class CameraQPDSAFit(CameraQPD):
         [x1, y1, status] = self.fit_hl.findFitPeak(data[:,:self.half_x])
         if status:
             total_good += 1
+            self.spot_good["left"] = True
             self.x_off1 = x1 - self.half_y
             self.y_off1 = y1 - self.half_x
             dist1 = abs(self.y_off1)
@@ -714,6 +805,7 @@ class CameraQPDSAFit(CameraQPD):
         [x2, y2, status] = self.fit_hr.findFitPeak(data[:,self.right_fit_start:])
         if status:
             total_good += 1
+            self.spot_good["right"] = True
             self.x_off2 = x2 - self.half_y
             self.y_off2 = y2
             dist2 = abs(self.y_off2)
@@ -744,6 +836,7 @@ class CameraQPDScipyFit(CameraQPD):
         self.y_off1 = 0.0
         self.x_off2 = 0.0
         self.y_off2 = 0.0
+        self.spot_good = {"left": False, "right": False}
 
         # numpy finder/fitter.
         #
@@ -752,6 +845,7 @@ class CameraQPDScipyFit(CameraQPD):
         [max_x, max_y, params, status] = self.fitGaussian(data[:,:self.half_x])
         if status:
             total_good += 1
+            self.spot_good["left"] = True
             self.x_off1 = float(max_x) + params[2] - self.half_y
             self.y_off1 = float(max_y) + params[3] - self.half_x
             dist1 = abs(self.y_off1)
@@ -760,6 +854,7 @@ class CameraQPDScipyFit(CameraQPD):
         [max_x, max_y, params, status] = self.fitGaussian(data[:,self.right_fit_start:])
         if status:
             total_good += 1
+            self.spot_good["right"] = True
             self.x_off2 = float(max_x) + params[2] - self.half_y
             self.y_off2 = float(max_y) + params[3]
             dist2 = abs(self.y_off2)

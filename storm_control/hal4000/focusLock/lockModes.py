@@ -1035,7 +1035,8 @@ class CalibratedZLockMode(MotorizedZLockMode):
         if not parameters.has("calibrated_z.offset_metric"):
             parameters.get("calibrated_z").add(params.ParameterString(
                 name="offset_metric", value="horizontal",
-                description="IR offset metric used when recording these calibration points."))
+                description="IR offset metric used when recording these calibration points. "
+                            "Add _left or _right for a one-spot calibration, e.g. lower_corners_left."))
         if not parameters.has("calibrated_z.moving_average_window"):
             parameters.get("calibrated_z").add(params.ParameterInt(
                 name="moving_average_window", value=focusCalibration.DEFAULT_MOVING_AVERAGE_WINDOW,
@@ -1116,7 +1117,7 @@ class CalibratedZLockMode(MotorizedZLockMode):
                 points_text, metric, settings.get("moving_average_window"))
             if self.qpd_offset_metric is not None and metric != self.qpd_offset_metric:
                 raise ValueError("The IR camera uses '{}' offsets, but the calibration is for '{}'. "
-                                 "Use a calibration recorded with the current metric.".format(
+                                 "Use a calibration recorded with the current metric and spots.".format(
                                      self.qpd_offset_metric, metric))
             tolerance = settings.get("tolerance_um")
             if not math.isfinite(tolerance) or tolerance <= 0.0:
