@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="ISO-8859-1"?>
+<sequence>
+  
+
+  <DADelay>
+    <delay type="str">2000</delay>
+  </DADelay>
+  <DACopyFolders>
+    <source_path type="str">D:\Data\BigBrainScans1</source_path>
+    <target_path type="str"/>
+    <delete_source type="bool">True</delete_source>
+  </DACopyFolders>
+  <DADelay>
+    <delay type="str">2000</delay>
+  </DADelay>
+</sequence>

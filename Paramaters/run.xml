@@ -6,8 +6,8 @@
     <delay type="str">2000</delay>
   </DADelay>
   <DACopyFolders>
-    <source_path type="str">E:\BigBrain2\test6_smFISH_set1</source_path>
-    <target_path type="str">\\allen\programs\mindscope\workgroups\merfish\test6_smFISH_set1</target_path>
+    <source_path type="str">E:\BigBrain2\test4_smFISH_set1</source_path>
+    <target_path type="str">\\allen\programs\mindscope\workgroups\merfish\test4_smFISH_set1</target_path>
     <delete_source type="bool">True</delete_source>
   </DACopyFolders>
   <DADelay>

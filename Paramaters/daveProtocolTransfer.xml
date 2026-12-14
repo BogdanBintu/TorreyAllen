@@ -8,8 +8,8 @@
 
  <delay>2000</delay>
           <copy_directory>
-            <source_path>E:\BigBrain2\test6_smFISH_set1</source_path>
-            <target_path>\\allen\programs\mindscope\workgroups\merfish\test6_smFISH_set1</target_path>
+            <source_path>E:\BigBrain2\test4_smFISH_set1</source_path>
+            <target_path>\\allen\programs\mindscope\workgroups\merfish\test4_smFISH_set1</target_path>
             <delete_source>True</delete_source>
           </copy_directory>
  <delay>2000</delay>

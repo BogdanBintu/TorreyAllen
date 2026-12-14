@@ -410,7 +410,7 @@
 	    <center type="float">0.0</center>
 	    <has_center_bar type="boolean">True</has_center_bar>
 	    <maximum type="float">750.0</maximum>
-	    <minimum type="float">-750.0</minimum>
+	    <minimum type="float">-20000.0</minimum>
 	    <warning_high type="float">725.0</warning_high>
 	    <warning_low type="float">-725.0</warning_low>	    
 	    <focus_lock>
@@ -433,7 +433,7 @@
       <configuration>
 	<z_stage_fn type="string">tiger_controller.z_stage</z_stage_fn>
 	<large_step type="float">100.0</large_step>
-	<retracted_z type="float">-4000.0</retracted_z>
+	<retracted_z type="float">-4500.0</retracted_z>
 	<small_step type="float">1.0</small_step>	
       </configuration>
     </z_stage>
@@ -577,9 +577,9 @@
                 <camera_id type="int">1</camera_id>
                 <ini_file type="string">uc480_settings.ini</ini_file>
                 <offset_file type="string">C:\TorreyAllen\Paramaters\IRcam_offsets.txt</offset_file>
-                <sigma type="float">15</sigma>
+                <sigma type="float">17</sigma>
                 <uc480_dll type="string">C:\Windows\System32\uc480_64.dll</uc480_dll>
-                <x_width type="int">300</x_width>
+                <x_width type="int">400</x_width>
                 <y_width type="int">900</y_width>
                 <!-- Transpose the camera crop before focus-lock fitting. -->
                 <transpose type="boolean">True</transpose>
