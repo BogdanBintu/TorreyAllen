@@ -12,13 +12,19 @@ import storm_analysis.sa_library.matched_filter_c as matchedFilterC
 import storm_analysis.simulator.draw_gaussians_c as dg
 
 import storm_control.sc_hardware.utility.corr_2d_gauss_c as corr2DGauss
+import storm_control.sc_hardware.utility.lock_peak_choice as lockPeakChoice
 
 
 class CorrLockFitter(object):
-
-    def __init__(self, roi_size = None, sigma = None, threshold = None, **kwds):
+    """
+    spots = 1 fits the brightest peak. spots = 2 compares the two brightest
+    peaks and fits the lower one if their brightness is within
+    brightness_ratio of each other (see lock_peak_choice).
+    """
+    def __init__(self, roi_size = None, sigma = None, threshold = None, spots = 1, brightness_ratio = 1.5, **kwds):
         super().__init__(**kwds)
 
+        [self.spots, self.brightness_ratio] = lockPeakChoice.checkSpotChoice(spots, brightness_ratio)
 
         self.fg_filter = None
         self.roi_size = roi_size
@@ -74,7 +80,13 @@ class CorrLockFitter(object):
             return [0, 0, False]
 
         # Slice out ROI.
-        max_index = numpy.argmax(h)
+        # Background level for comparing two spots. The smoothed image
+        # varies slowly, so every 4th pixel is enough (and much faster).
+        baseline = numpy.median(smoothed_image[::4, ::4]) if (self.spots > 1 and x.size > 1) else 0.0
+        max_index = lockPeakChoice.choosePeak(y, h,
+                                              spots = self.spots,
+                                              brightness_ratio = self.brightness_ratio,
+                                              baseline = baseline)
         mx = int(round(x[max_index])) + 1
         my = int(round(y[max_index])) + 1
         rs = self.roi_size

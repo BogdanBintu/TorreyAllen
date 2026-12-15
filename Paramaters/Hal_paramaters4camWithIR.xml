@@ -577,7 +577,7 @@
                 <camera_id type="int">1</camera_id>
                 <ini_file type="string">uc480_settings.ini</ini_file>
                 <offset_file type="string">C:\TorreyAllen\Paramaters\IRcam_offsets.txt</offset_file>
-                <sigma type="float">30</sigma>
+                <sigma type="float">15</sigma>
                 <uc480_dll type="string">C:\Windows\System32\uc480_64.dll</uc480_dll>
                 <x_width type="int">400</x_width>
                 <y_width type="int">900</y_width>
@@ -589,7 +589,13 @@
                 <!-- Spots used for the offset: both, left or right. One spot works with
                     horizontal, lower_corners or upper_corners (not euclidean). Changing this
                     needs a new calibration, which is then recorded as e.g. lower_corners_left. -->
-                <offset_spots type="string">right</offset_spots>
+                <offset_spots type="string">both</offset_spots>
+                <!-- Spots looked for in each half: 2 for a reflected double, 1 for the brightest only.
+                    With 2, if both are of comparable brightness (within spot_brightness_ratio)
+                    the lower one is fit, otherwise the brighter. Used by the storm-analysis and
+                    correlation fitters in fit mode. Recalibrate after changing these. -->
+                <spots_per_side type="int">2</spots_per_side>
+                <spot_brightness_ratio type="float">1.5</spot_brightness_ratio>
                 <units_to_microns type="float">0.1</units_to_microns> 
                 <pixel_clock type="int">5</pixel_clock>
                 <!-- Units_to microns: 0.25-25X,0.05 negative is because in the current setup the spots 
@@ -630,7 +636,7 @@
 						     CSV's offset_metric column overrides this value. -->
                         <offset_metric type="string">lower_corners</offset_metric>
                         <!-- JSON array of measured [HAL Z in microns, displayed IR offset in nm] pairs. -->
-                        <calibration_points type="string">C:\TorreyAllen\bats\focus_calibrationV4.csv</calibration_points>
+                        <calibration_points type="string">C:\TorreyAllen\bats\focus_calibrationV7.csv</calibration_points>
                         <tolerance_um type="float">0.75</tolerance_um>
                     </calibrated_z>
                     <find_sum>

@@ -22,6 +22,7 @@ import time
 import tifffile
 
 import storm_control.sc_library.hdebug as hdebug
+import storm_control.sc_hardware.utility.lock_peak_choice as lockPeakChoice
 
 # Import fitting libraries.
 
@@ -288,6 +289,14 @@ class CameraQPD(object):
     offset_spots chooses which spots the offset uses: "both" (default),
     or only the "left" or "right" spot. Both spots are still fit so the
     display shows them, but with one spot the other may be missing.
+
+    spots_per_side = 2 (default) looks for two spots in each half, for a
+    setup with a reflected double. If they are of comparable brightness
+    (the brighter is at most spot_brightness_ratio times the dimmer) the
+    lower one is fit, otherwise the brighter. With only one spot in a half
+    that spot is fit. spots_per_side = 1 always fits the brightest spot.
+    This applies to the storm-analysis and correlation fitters in fit mode.
+    The scipy fitter and the moment mode always use the brightest spot.
     """
     def __init__(self,
                  allow_single_fits = False,
@@ -302,6 +311,8 @@ class CameraQPD(object):
                  transpose = False,
                  offset_metric = "horizontal",
                  offset_spots = "both",
+                 spots_per_side = 2,
+                 spot_brightness_ratio = 1.5,
                  **kwds):
         super().__init__(**kwds)
 
@@ -316,6 +327,8 @@ class CameraQPD(object):
             raise ValueError("The euclidean IR offset_metric is the distance between the spots, "
                              "so it needs offset_spots = both.")
         self.offset_metric_name = offsetMetricName(self.offset_metric, self.offset_spots)
+        [self.spots_per_side, self.spot_brightness_ratio] = lockPeakChoice.checkSpotChoice(
+            spots_per_side, spot_brightness_ratio)
         self.spot_good = {"left": False, "right": False}
         self.allow_single_fits = allow_single_fits
         self.background = background
@@ -732,10 +745,14 @@ class CameraQPDCorrFit(CameraQPD):
             roi_size = int(3.0 * self.sigma)
             self.fit_hl = cl2DG.CorrLockFitter(roi_size = roi_size,
                                                sigma = self.sigma,
-                                               threshold = 10)
+                                               threshold = 10,
+                                               spots = self.spots_per_side,
+                                               brightness_ratio = self.spot_brightness_ratio)
             self.fit_hr = cl2DG.CorrLockFitter(roi_size = roi_size,
                                                sigma = self.sigma,
-                                               threshold = 10)
+                                               threshold = 10,
+                                               spots = self.spots_per_side,
+                                               brightness_ratio = self.spot_brightness_ratio)
 
         total_good = 0
         [x1, y1, status] = self.fit_hl.findFitPeak(data[:,:self.half_x])
@@ -788,10 +805,14 @@ class CameraQPDSAFit(CameraQPD):
         if self.fit_hl is None:
             self.fit_hl = saLPF.LockPeakFinder(offset = 5.0,
                                                sigma = self.sigma,
-                                               threshold = 10)
+                                               threshold = 10,
+                                               spots = self.spots_per_side,
+                                               brightness_ratio = self.spot_brightness_ratio)
             self.fit_hr = saLPF.LockPeakFinder(offset = 5.0,
                                                sigma = self.sigma,
-                                               threshold = 10)
+                                               threshold = 10,
+                                               spots = self.spots_per_side,
+                                               brightness_ratio = self.spot_brightness_ratio)
 
         total_good = 0
         [x1, y1, status] = self.fit_hl.findFitPeak(data[:,:self.half_x])

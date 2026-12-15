@@ -165,6 +165,8 @@ class UC480Camera(hardwareModule.HardwareModule):
                                                        transpose = configuration.get("transpose", False),
                                                        offset_metric = configuration.get("offset_metric", "horizontal"),
                                                        offset_spots = configuration.get("offset_spots", "both"),
+                                                       spots_per_side = configuration.get("spots_per_side", 2),
+                                                       spot_brightness_ratio = configuration.get("spot_brightness_ratio", 1.5),
                                                        x_width = configuration.get("x_width"),
                                                        y_width = configuration.get("y_width"))
             
@@ -183,6 +185,8 @@ class UC480Camera(hardwareModule.HardwareModule):
                                                      transpose = configuration.get("transpose", False),
                                                      offset_metric = configuration.get("offset_metric", "horizontal"),
                                                      offset_spots = configuration.get("offset_spots", "both"),
+                                                     spots_per_side = configuration.get("spots_per_side", 2),
+                                                     spot_brightness_ratio = configuration.get("spot_brightness_ratio", 1.5),
                                                      x_width = configuration.get("x_width"),
                                                      y_width = configuration.get("y_width"))
 
@@ -199,6 +203,8 @@ class UC480Camera(hardwareModule.HardwareModule):
                                                         transpose = configuration.get("transpose", False),
                                                         offset_metric = configuration.get("offset_metric", "horizontal"),
                                                         offset_spots = configuration.get("offset_spots", "both"),
+                                                        spots_per_side = configuration.get("spots_per_side", 2),
+                                                        spot_brightness_ratio = configuration.get("spot_brightness_ratio", 1.5),
                                                         x_width = configuration.get("x_width"),
                                                         y_width = configuration.get("y_width"))
             

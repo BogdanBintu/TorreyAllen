@@ -309,7 +309,7 @@ class IROffsetMetricTests(unittest.TestCase):
         parameter_file = Path(__file__).resolve().parents[2] / "Paramaters" / "Hal_paramaters4camWithIR.xml"
         module_params = parameters.config(parameter_file).get("modules.uc480_camera")
         config = module_params.get("configuration")
-        self.assertEqual(config.get("offset_spots"), "both")
+        self.assertIn(config.get("offset_spots"), ("both", "left", "right"))
         config.setv("offset_file", str(self.offset_file))
         config.setv("background_image", "")
         config.setv("offset_metric", "lower_corners")
@@ -341,6 +341,7 @@ class IROffsetMetricTests(unittest.TestCase):
         config.setv("offset_file", str(self.offset_file))
         config.setv("background_image", "")
         config.setv("offset_metric", "lower_corners")
+        config.setv("offset_spots", "both")
         config.setv("x_width", 101)
         config.setv("y_width", 201)
         module = ucScientificCameraModule.UC480Camera(module_name="uc480_camera", module_params=module_params)

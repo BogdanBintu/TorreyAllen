@@ -15,12 +15,19 @@ import storm_analysis.sa_library.matched_filter_c as matchedFilterC
 
 import storm_analysis.simulator.draw_gaussians_c as dg
 
+import storm_control.sc_hardware.utility.lock_peak_choice as lockPeakChoice
+
 
 class LockPeakFinder(object):
-
-    def __init__(self, offset = None, sigma = None, threshold = None, **kwds):
+    """
+    spots = 1 fits the brightest peak. spots = 2 compares the two brightest
+    peaks and fits the lower one if their brightness is within
+    brightness_ratio of each other (see lock_peak_choice).
+    """
+    def __init__(self, offset = None, sigma = None, threshold = None, spots = 1, brightness_ratio = 1.5, **kwds):
         super().__init__(**kwds)
 
+        [self.spots, self.brightness_ratio] = lockPeakChoice.checkSpotChoice(spots, brightness_ratio)
         self.mfit = None
         self.mxf = None
         self.offset = offset
@@ -39,7 +46,8 @@ class LockPeakFinder(object):
 
     def findFitPeak(self, image):
         """
-        Returns the 2D gaussian fit to the brightest peak in the image.
+        Returns the 2D gaussian fit to the brightest peak in the image,
+        or to the chosen one of the two brightest peaks (see spots).
         """
         # Convert image and add offset, this is to keep the MLE fitter from
         # overfitting the background and/or taking logs of zero.
@@ -85,7 +93,13 @@ class LockPeakFinder(object):
         if(x.size == 0):
             return [0, 0, False]
 
-        max_index = numpy.argmax(h)
+        # Background level for comparing two spots. The smoothed image
+        # varies slowly, so every 4th pixel is enough (and much faster).
+        baseline = numpy.median(smoothed_image[::4, ::4]) if (self.spots > 1 and x.size > 1) else 0.0
+        max_index = lockPeakChoice.choosePeak(y, h,
+                                              spots = self.spots,
+                                              brightness_ratio = self.brightness_ratio,
+                                              baseline = baseline)
 
         peaks = {"x" : numpy.array([x[max_index]]),
                  "y" : numpy.array([y[max_index]]),
