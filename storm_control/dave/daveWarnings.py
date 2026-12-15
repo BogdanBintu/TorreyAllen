@@ -23,12 +23,15 @@ class DaveWarning(QtGui.QStandardItem):
     #
     # @param dave_action_si The daveActionStandardItem on which the error was generated
     # @param message_str A string describing the error (Typically provided by the message)
+    # @param counted False for a minor warning that does not count towards pausing Dave.
     #
     def __init__(self, dave_action_si,
                  message_str = "Unknown warning",
-                 descriptor = "Unknown warning"):
+                 descriptor = "Unknown warning",
+                 counted = True):
         # Archive dave action corresponding to the warning
         self.dave_action_si = dave_action_si
+        self.counted = counted
         self.warning_str = message_str
         self.descriptor = descriptor
         self.creation_time = datetime.now()
@@ -37,6 +40,8 @@ class DaveWarning(QtGui.QStandardItem):
         # Initislize standard item and set display/selectability properties
         QtGui.QStandardItem.__init__(self, descriptor)
         self.setFlags(QtCore.Qt.ItemIsSelectable | QtCore.Qt.ItemIsEnabled)
+        if not counted:
+            self.setForeground(QtGui.QBrush(QtCore.Qt.gray))
     
     ## getDaveStandardItem
     #
@@ -65,6 +70,13 @@ class DaveWarning(QtGui.QStandardItem):
     #
     def getParentName(self):
         return self.parent_name
+
+    ## isCounted
+    #
+    # @return False for a minor warning that does not count towards pausing Dave.
+    #
+    def isCounted(self):
+        return self.counted
 
     ## getFullInfo
     #
@@ -101,18 +113,27 @@ class DaveWarningsModel(QtGui.QStandardItemModel):
 
     ## count
     #
-    # @return Then number of items in the model.
+    # @return The number of warnings that count towards pausing Dave.
     #
     def count(self):
-        return len(self.dave_warning_sis)
+        return sum(1 for dw_item in self.dave_warning_sis if dw_item.isCounted())
+
+    ## minorCount
+    #
+    # @return The number of minor warnings, which do not count towards pausing Dave.
+    #
+    def minorCount(self):
+        return len(self.dave_warning_sis) - self.count()
 
     ## createSummaryMessage
     #
-    # Create a summary message for all warnings
+    # Create a summary message for all counted warnings
     #
     def createSummaryMessage(self):
         summary_message = "Exceeded the maximum number of warnings: \n"
         for dw_item in self.dave_warning_sis:
+            if not dw_item.isCounted():
+                continue
             summary_message = summary_message + "\n"
             summary_message = summary_message + dw_item.getFullInfo()
         return summary_message
@@ -143,14 +164,17 @@ class DaveWarningsViewer(QtWidgets.QListView):
     # @param dave_action_si A DaveWarningStandardItem associated with the warning
     # @param message_str The warning message
     # @param descriptor the displayed description
+    # @param counted False for a minor warning that does not count towards pausing Dave.
     #
     def addWarning(self, dave_action_si,
                  message_str = "Unknown warning",
-                 descriptor = "Unknown warning"):
+                 descriptor = "Unknown warning",
+                 counted = True):
 
         dave_warning_si = DaveWarning(dave_action_si,
                                       message_str = message_str,
-                                      descriptor = descriptor)
+                                      descriptor = descriptor,
+                                      counted = counted)
 
         # Add the item, and scroll to it
         self.warnings_model.addItem(dave_warning_si)
@@ -173,11 +197,21 @@ class DaveWarningsViewer(QtWidgets.QListView):
 
     ## count
     #
-    # @return Then number of items in the model.
+    # @return The number of warnings that count towards pausing Dave.
     #
     def count(self):
         if self.warnings_model is not None:
             return self.warnings_model.count()
+        else:
+            return 0
+
+    ## minorCount
+    #
+    # @return The number of minor warnings, which do not count towards pausing Dave.
+    #
+    def minorCount(self):
+        if self.warnings_model is not None:
+            return self.warnings_model.minorCount()
         else:
             return 0
 

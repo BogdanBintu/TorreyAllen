@@ -799,7 +799,17 @@ class Dave(QtWidgets.QMainWindow):
         else:
             # Get information on the item that generated the warning
             current_item = self.ui.commandSequenceTreeView.getCurrentItem()
-            message_str = current_item.getDaveAction().getDescriptor() + "\n" + message.getErrorMessage()
+            dave_action = current_item.getDaveAction()
+            message_str = dave_action.getDescriptor() + "\n" + message.getErrorMessage()
+
+            # Minor warnings are listed, but do not count towards pausing Dave.
+            if dave_action.isMinorWarning(message):
+                num_minor = self.ui.currentWarnings.minorCount()
+                self.ui.currentWarnings.addWarning(current_item,
+                                                   message_str = message_str,
+                                                   descriptor = "Minor warning " + str(num_minor+1) + " (not counted)",
+                                                   counted = False)
+                return
             
             # Generate a warning
             num_warnings = self.ui.currentWarnings.count()

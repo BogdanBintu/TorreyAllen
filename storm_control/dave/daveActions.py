@@ -159,6 +159,18 @@ class DaveAction(QtCore.QObject):
     def getID(self):
         return self.id
 
+    ## isMinorWarning
+    #
+    # Minor warnings are listed in Dave, but do not count towards the
+    # number of warnings that pauses a run.
+    #
+    # @param message A TCP message object that ended this action with a warning.
+    #
+    # @return True/False if the warning is minor.
+    #
+    def isMinorWarning(self, message):
+        return False
+
     ## getLongDescriptor
     #
     # @return A N x 2 array containing the message data.
@@ -316,6 +328,12 @@ class DaveAction(QtCore.QObject):
 #
 class DACheckFocus(DaveAction):
 
+    # HAL focus-check errors that are listed but do not count towards
+    # pausing Dave. Add other exact HAL messages here to treat them the same.
+    MINOR_WARNINGS = (
+        "The IR spots are usable, but the focus lock did not settle.",
+    )
+
     ## __init__
     #
     def __init__(self):
@@ -363,6 +381,15 @@ class DACheckFocus(DaveAction):
         
         # Handle the reply but treat errors specific to this class as warnings
         DaveAction.handleReply(self, message, warning = True) 
+
+    ## isMinorWarning
+    #
+    # @param message A TCP message object.
+    #
+    # @return True if HAL reported one of the MINOR_WARNINGS.
+    #
+    def isMinorWarning(self, message):
+        return message.getErrorMessage().strip() in self.MINOR_WARNINGS
 
     ## setup
     #
