@@ -575,12 +575,30 @@
                 <!-- TIFF captured with the IR focus-lock camera. Leave empty for no image subtraction. C:\TorreyAllen\Paramaters\IR_background.tif -->
                 <background_image type="string">C:\TorreyAllen\bats\IR_background.tif</background_image>
                 <camera_id type="int">1</camera_id>
+                <!-- Blur before fitting, like cv2.GaussianBlur(image, (151, 151), 0): a 151 pixel
+                    wide kernel, sigma 23 pixels. Merges a spot and its reflected double into one.
+                    Odd numbers only; 0 turns it off.
+                    With the blur on, set sigma to the blurred spot width, about
+                    sqrt(spot_sigma^2 + 23^2), e.g. 27 for 15 pixel spots. Recalibrate after changing this. -->
+                <gaussian_blur_size type="int">75</gaussian_blur_size>
+                <!-- True shows the blurred image the fit uses, scaled from 0 to its maximum
+                    (the label shows that maximum). False shows the unblurred image.
+                    The b key switches views in adjust mode. -->
+                <display_blurred_image type="boolean">True</display_blurred_image>
+                <!-- How close to the edges of each half of the image, in sigmas, a spot may be and
+                    still be fit (storm-analysis fitter). Was 4; 2 is the smallest, since the fit
+                    window is 4 sigma wide. -->
+                <fit_edge_margin type="float">2</fit_edge_margin>
+                <!-- With the blur on, average the blurred image in N x N pixel blocks and fit it with
+                    sigma / N (much faster). Positions are still reported in full-resolution pixels.
+                    1 fits the full-resolution image. Ignored when gaussian_blur_size is 0. -->
+                <fit_subsample type="int">5</fit_subsample>
                 <ini_file type="string">uc480_settings.ini</ini_file>
                 <offset_file type="string">C:\TorreyAllen\Paramaters\IRcam_offsets.txt</offset_file>
-                <sigma type="float">15</sigma>
+                <sigma type="float">20</sigma>
                 <uc480_dll type="string">C:\Windows\System32\uc480_64.dll</uc480_dll>
-                <x_width type="int">400</x_width>
-                <y_width type="int">900</y_width>
+                <x_width type="int">500</x_width>
+                <y_width type="int">1080</y_width>
                 <!-- Transpose the camera crop before focus-lock fitting. -->
                 <transpose type="boolean">True</transpose>
                 <use_storm_analysis type="boolean">True</use_storm_analysis>
@@ -589,7 +607,7 @@
                 <!-- Spots used for the offset: both, left or right. One spot works with
                     horizontal, lower_corners or upper_corners (not euclidean). Changing this
                     needs a new calibration, which is then recorded as e.g. lower_corners_left. -->
-                <offset_spots type="string">both</offset_spots>
+                <offset_spots type="string">right</offset_spots>
                 <!-- Spots looked for in each half: 2 for a reflected double, 1 for the brightest only.
                     With 2, if both are of comparable brightness (within spot_brightness_ratio)
                     the lower one is fit, otherwise the brighter. Used by the storm-analysis and
@@ -629,14 +647,14 @@
                         <sample_timeout_s type="float">2.0</sample_timeout_s>
                     </bracketed_z>
                     <calibrated_z>
-                        <moving_average_window type="int">15</moving_average_window>
+                        <moving_average_window type="int">50</moving_average_window>
                         <!-- Metric used when these Z versus IR-offset pairs were measured. -->
 						<!-- lower_corners, upper_corners, euclidean, or horizontal. For a one-spot
 						     calibration add _left or _right, e.g. lower_corners_left. A calibration
 						     CSV's offset_metric column overrides this value. -->
                         <offset_metric type="string">lower_corners</offset_metric>
                         <!-- JSON array of measured [HAL Z in microns, displayed IR offset in nm] pairs. -->
-                        <calibration_points type="string">C:\TorreyAllen\bats\focus_calibrationV7.csv</calibration_points>
+                        <calibration_points type="string">C:\TorreyAllen\bats\focus_calibrationV11.csv</calibration_points>
                         <tolerance_um type="float">0.75</tolerance_um>
                     </calibrated_z>
                     <find_sum>

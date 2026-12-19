@@ -141,6 +141,8 @@ class CameraSettingsTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def makeQPD(self, **kwds):
+        # These tests check the two-spot choice, so the pre-fit blur is off.
+        kwds.setdefault("gaussian_blur_size", 0)
         return ir.CameraQPDSAFit(
             background=0, ini_file="unused.ini", offset_file=str(self.offset_file), pixel_clock=5,
             sigma=17.0, x_width=400, y_width=900, transpose=True,

@@ -219,43 +219,56 @@
     </protocol>
  
 
+
+<protocol name = "Strip Formamide">
+            
+            <valve duration = "5">Set forma</valve>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+
+
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "1800">Flow 3mL</pump>
+			
+			<valve duration = "5">Set SSC</valve>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+
+
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "1800">Flow 3mL</pump>
+			
+
+         </protocol>
+
         <protocol name = "Flow Image Buffer">
             
             <valve duration = "5">Set Image</valve>
-			<pump duration = "150">Flow 3mL</pump>
-			<pump duration = "150">Flow 3mL</pump>
-			<pump duration = "150">Flow 3mL</pump>
-			<pump duration = "150">Flow 3mL</pump>
-			<pump duration = "150">Flow 3mL</pump>
-			<pump duration = "150">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "350">Flow 3mL</pump>
+			<pump duration = "1800">Flow 3mL</pump>
 
 
          </protocol>
 
-
-        <protocol name = "Flow Image Buffer Slow">
-            
-            <valve duration = "5">Set Image</valve>
-			<pump duration = "350">Flow 3mL</pump>
-			<pump duration = "350">Flow 3mL</pump>
-			<pump duration = "350">Flow 3mL</pump>
-			<pump duration = "350">Flow 3mL</pump>
-			<pump duration = "350">Flow 3mL</pump>
-			<pump duration = "350">Flow 3mL</pump>
-
-
-         </protocol>
-
-
-        <protocol name = "Flow Image Buffer Extra 9mL">
-            
-            <valve duration = "5">Set Image</valve>
-			<pump duration = "150">Flow 3mL</pump>
-			<pump duration = "150">Flow 3mL</pump>
-			<pump duration = "150">Flow 3mL</pump>
-
-
-         </protocol>
 
 
    </kilroy_protocols>

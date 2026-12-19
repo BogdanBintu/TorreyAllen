@@ -60,6 +60,10 @@ class UC480QPDCameraFunctionality(hardwareModule.BufferedFunctionality, lockModu
         #
         return 2
 
+    def toggleBlurredImage(self):
+        # Switch the display between the unblurred and the blurred fit image.
+        self.camera.setDisplayBlurredImage(not self.camera.display_blurred_image)
+
     def getOffsetMetric(self):
         # Includes the spot choice (e.g. lower_corners_left) so calibrations
         # are recorded with, and checked against, the spots actually used.
@@ -113,6 +117,8 @@ class UC480ScanThread(QtCore.QThread):
                 power, offset, is_good, has_new_frame, two_spot_offset = self.camera.qpdScan(
                     reps=self.reps, include_fit_details=True)
                 [image, x_off1, y_off1, x_off2, y_off2, sigma] = self.camera.getImage()
+                image_is_blurred = self.camera.displayImageIsBlurred()
+                blurred_max = self.camera.getFitImageMax() if image_is_blurred else None
                 background_frame = self.camera.getBackgroundFrame()
             self.qpd_update_signal.emit({"is_good" : is_good, # This is the flag for good fit values.
                                          "sample_started_at" : sample_started_at,
@@ -120,6 +126,8 @@ class UC480ScanThread(QtCore.QThread):
                                          "two_spot_offset" : (None if two_spot_offset is None
                                                               else two_spot_offset * self.units_to_microns),
                                          "image" : image,
+                                         "image_is_blurred" : image_is_blurred,
+                                         "blurred_max" : blurred_max,
                                          "background_frame" : background_frame,
                                          "offset" : offset * self.units_to_microns,
                                          "sigma" : sigma,
@@ -158,6 +166,10 @@ class UC480Camera(hardwareModule.HardwareModule):
             self.camera = uc480Camera.CameraQPDCorrFit(allow_single_fits = configuration.get("allow_single_fits", False),
                                                        background = configuration.get("background"),
                                                        camera_id = configuration.get("camera_id"),
+                                                       display_blurred_image = configuration.get("display_blurred_image", True),
+                                                       fit_edge_margin = configuration.get("fit_edge_margin", 2.0),
+                                                       fit_subsample = configuration.get("fit_subsample", 5),
+                                                       gaussian_blur_size = configuration.get("gaussian_blur_size", 151),
                                                        ini_file = configuration.get("ini_file"),
                                                        offset_file = configuration.get("offset_file"),
                                                        pixel_clock = configuration.get("pixel_clock", 30),
@@ -178,6 +190,10 @@ class UC480Camera(hardwareModule.HardwareModule):
             self.camera = uc480Camera.CameraQPDSAFit(allow_single_fits = configuration.get("allow_single_fits", False),
                                                      background = configuration.get("background"),
                                                      camera_id = configuration.get("camera_id"),
+                                                     display_blurred_image = configuration.get("display_blurred_image", True),
+                                                     fit_edge_margin = configuration.get("fit_edge_margin", 2.0),
+                                                     fit_subsample = configuration.get("fit_subsample", 5),
+                                                     gaussian_blur_size = configuration.get("gaussian_blur_size", 151),
                                                      ini_file = configuration.get("ini_file"),
                                                      offset_file = configuration.get("offset_file"),
                                                      pixel_clock = configuration.get("pixel_clock", 30),
@@ -196,6 +212,10 @@ class UC480Camera(hardwareModule.HardwareModule):
             self.camera = uc480Camera.CameraQPDScipyFit(allow_single_fits = configuration.get("allow_single_fits", False),
                                                         background = configuration.get("background"),
                                                         camera_id = configuration.get("camera_id"),
+                                                        display_blurred_image = configuration.get("display_blurred_image", True),
+                                                        fit_edge_margin = configuration.get("fit_edge_margin", 2.0),
+                                                        fit_subsample = configuration.get("fit_subsample", 5),
+                                                        gaussian_blur_size = configuration.get("gaussian_blur_size", 151),
                                                         ini_file = configuration.get("ini_file"),
                                                         offset_file = configuration.get("offset_file"),
                                                         pixel_clock = configuration.get("pixel_clock", 30),

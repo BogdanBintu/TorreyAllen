@@ -23,11 +23,17 @@ class LockPeakFinder(object):
     spots = 1 fits the brightest peak. spots = 2 compares the two brightest
     peaks and fits the lower one if their brightness is within
     brightness_ratio of each other (see lock_peak_choice).
+
+    margin is how close to the image edges (in pixels) a peak may be.
+    The default is the fit window size, 4 sigma. It can be as small as
+    half the fit window (2 sigma), so the window stays inside the image.
     """
-    def __init__(self, offset = None, sigma = None, threshold = None, spots = 1, brightness_ratio = 1.5, **kwds):
+    def __init__(self, offset = None, sigma = None, threshold = None, spots = 1, brightness_ratio = 1.5,
+                 margin = None, **kwds):
         super().__init__(**kwds)
 
         [self.spots, self.brightness_ratio] = lockPeakChoice.checkSpotChoice(spots, brightness_ratio)
+        self.margin = margin
         self.mfit = None
         self.mxf = None
         self.offset = offset
@@ -60,9 +66,11 @@ class LockPeakFinder(object):
         if self.mfit is None:
             # MaximaFinder adds one pixel to the margin at each edge.
             # For a narrow crop, leave room for the centered fit window.
-            margin = self.roi_size
+            # A chosen margin is never less than half the fit window.
+            half_window = (self.roi_size + 1) // 2
+            margin = self.roi_size if self.margin is None else max(int(round(self.margin)), half_window)
             if min(image.shape) <= 2 * (margin + 1):
-                margin = (self.roi_size + 1) // 2
+                margin = half_window
             self.mxf = iaUtilsC.MaximaFinder(margin = margin,
                                             radius = 2 * self.sigma,
                                             threshold = self.threshold,

@@ -311,15 +311,17 @@ class QQPDCamDisplay(QCamDisplay):
         
         self.background = QtGui.QColor(0,0,0)
         self.background_frame = None
+        self.blurred_max = None
         self.camera_image = None
         self.draw_e1 = True
         self.draw_e2 = True
         self.e_size = 8
         self.fit_mode = True
         self.foreground = QtGui.QColor(0,255,0)
+        self.image_is_blurred = False
         self.show_dot = False
         self.static_text = [QtGui.QStaticText("Fit"), QtGui.QStaticText("Moment")]
-        self.tooltips = ["click to adjust", "<m> key to change mode\n<arrow> keys to move spots\n<,.> keys to change zero point"]
+        self.tooltips = ["click to adjust", "<m> key to change mode\n<arrow> keys to move spots\n<,.> keys to change zero point\n<b> key to show the blurred fit image"]
         self.zoom_image = False
         self.zoom_size = 40
         self.zoom_im_x = -1
@@ -342,6 +344,8 @@ class QQPDCamDisplay(QCamDisplay):
         
         # Update the camera image.
         self.background_frame = qpd_data.get("background_frame")
+        self.image_is_blurred = bool(qpd_data.get("image_is_blurred", False))
+        self.blurred_max = qpd_data.get("blurred_max")
         np_data = qpd_data["image"]
         h, w = np_data.shape
         self.camera_image = QtGui.QImage(np_data.data, w, h, np_data.strides[0], QtGui.QImage.Format_Indexed8)
@@ -469,6 +473,11 @@ class QQPDCamDisplay(QCamDisplay):
                 self.fit_mode = not self.fit_mode
                 self.functionality.changeFitMode(int(self.fit_mode))
 
+            # Switch between the unblurred and the blurred fit image.
+            elif (which_key == QtCore.Qt.Key_B):
+                if hasattr(self.functionality, "toggleBlurredImage"):
+                    self.functionality.toggleBlurredImage()
+
     def mouseMoveEvent(self, event):
         if not self.haveFunctionality():
             return
@@ -493,6 +502,15 @@ class QQPDCamDisplay(QCamDisplay):
             destination_rect = QtCore.QRect(0, 0, self.width(), self.height())
             painter.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
             painter.drawPixmap(destination_rect, self.display_pixmap)
+
+            # Say when the blurred fit image is shown, and its real maximum
+            # (it is displayed scaled from 0 to that maximum).
+            if self.image_is_blurred:
+                painter.setPen(QtGui.QColor(255,255,0))
+                label = "blurred"
+                if self.blurred_max is not None:
+                    label += ", 0-{0:.0f}".format(self.blurred_max)
+                painter.drawText(QtCore.QPointF(4, 14), label)
 
             # Draw alignment lines & zoomed image.
             if self.adjust_mode:

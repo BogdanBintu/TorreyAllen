@@ -21,6 +21,13 @@ import time
 
 import tifffile
 
+# OpenCV is used for the optional pre-fit Gaussian blur. Without it the
+# same blur is done with scipy (slower).
+try:
+    import cv2
+except ImportError:
+    cv2 = None
+
 import storm_control.sc_library.hdebug as hdebug
 import storm_control.sc_hardware.utility.lock_peak_choice as lockPeakChoice
 
@@ -96,6 +103,111 @@ def loadDLL(dll_name):
 
 OFFSET_METRICS = ("horizontal", "euclidean", "lower_corners", "upper_corners")
 OFFSET_SPOTS = ("both", "left", "right")
+
+
+def checkGaussianBlurSize(size):
+    """
+    Return the pre-fit Gaussian blur kernel size, or 0 for no blur.
+
+    0 or 1 turns the blur off. Otherwise the size must be odd, as OpenCV
+    requires. Raises ValueError for anything else.
+    """
+    if isinstance(size, bool) or not isinstance(size, (int, numpy.integer)) or size < 0:
+        raise ValueError("gaussian_blur_size must be 0 (off) or an odd number of pixels, not {!r}.".format(size))
+    size = int(size)
+    if size <= 1:
+        return 0
+    if (size % 2) == 0:
+        raise ValueError("gaussian_blur_size must be odd (OpenCV needs an odd kernel), not {}.".format(size))
+    if cv2 is None:
+        try:
+            import scipy.ndimage
+        except ImportError:
+            raise ValueError("gaussian_blur_size needs OpenCV (cv2) or scipy. Install one, or set it to 0.")
+    return size
+
+
+def checkFitEdgeMargin(margin):
+    """
+    Return the fit edge margin in units of sigma, or raise ValueError.
+
+    The storm-analysis fit window is 4 sigma wide and centred on the spot,
+    so spots closer than 2 sigma to an edge cannot be fit.
+    """
+    try:
+        margin = float(margin)
+    except (TypeError, ValueError):
+        raise ValueError("fit_edge_margin must be a number of sigmas, not {!r}.".format(margin))
+    if not (math.isfinite(margin) and margin >= 2.0):
+        raise ValueError("fit_edge_margin must be at least 2 (sigmas), not {!r}.".format(margin))
+    return margin
+
+
+def checkFitSubsample(factor, sigma, blurred = True):
+    """
+    Return the subsampling factor for fitting the blurred image, or raise
+    ValueError. 1 means no subsampling. The fit sigma becomes sigma / factor,
+    which must stay at least 2 pixels for the fit to work. Without the blur
+    (blurred = False) the factor is not used, so only its type is checked.
+    """
+    if isinstance(factor, bool) or not isinstance(factor, (int, numpy.integer)) or factor < 1:
+        raise ValueError("fit_subsample must be a whole number, 1 or more, not {!r}.".format(factor))
+    factor = int(factor)
+    if blurred and factor > 1 and sigma / factor < 2.0:
+        raise ValueError("fit_subsample {} is too large for sigma {}: sigma / fit_subsample must be "
+                         "at least 2.".format(factor, sigma))
+    return factor
+
+
+class SubsampledFitter(object):
+    """
+    Fit a block-averaged copy of the image, and report the result in
+    full-resolution pixels.
+
+    The image is averaged in factor x factor blocks (any last partial row
+    or column of blocks is dropped), then fit by fitter, which must be set
+    up for the reduced image (sigma / factor). Small pixel i covers full
+    pixels factor * i to factor * i + factor - 1, so its centre is at
+    factor * i + (factor - 1) / 2.
+    """
+    def __init__(self, fitter, factor):
+        self.fitter = fitter
+        self.factor = factor
+
+    def subsample(self, image):
+        f = self.factor
+        rows, cols = (image.shape[0] // f) * f, (image.shape[1] // f) * f
+        blocks = numpy.asarray(image[:rows, :cols], dtype = numpy.float32)
+        return blocks.reshape(rows // f, f, cols // f, f).mean(axis = (1, 3))
+
+    def findFitPeak(self, image):
+        [row, col, status] = self.fitter.findFitPeak(self.subsample(image))
+        half = 0.5 * (self.factor - 1)
+        return [self.factor * row + half, self.factor * col + half, status]
+
+    def cleanup(self):
+        self.fitter.cleanup()
+
+
+def gaussianBlurSigma(size):
+    """The sigma in pixels that OpenCV uses for this kernel size when sigma is 0 (23 for 151)."""
+    return 0.3 * ((size - 1) * 0.5 - 1) + 0.8
+
+
+def gaussianBlur(image, size):
+    """
+    Return image as float32 blurred like cv2.GaussianBlur(image, (size, size), 0).
+
+    The kernel is size pixels wide with sigma = gaussianBlurSigma(size).
+    Without OpenCV, scipy applies the same kernel and edge handling.
+    """
+    image = numpy.asarray(image, dtype = numpy.float32)
+    if cv2 is not None:
+        return cv2.GaussianBlur(image, (size, size), 0)
+    import scipy.ndimage
+    sigma = gaussianBlurSigma(size)
+    return scipy.ndimage.gaussian_filter(image, sigma, mode = "mirror",
+                                         truncate = ((size - 1) // 2) / sigma)
 
 
 def offsetMetricName(offset_metric, offset_spots = "both"):
@@ -286,6 +398,26 @@ class CameraQPD(object):
     zero distance is returned as the focus lock offset. The maximum value of the camera
     pixels is returned as the focus lock sum.
 
+    gaussian_blur_size (default 151) blurs a float32 copy of the
+    background-subtracted image before fitting, like
+    cv2.GaussianBlur(image, (151, 151), 0), i.e. sigma 23 pixels. This
+    merges a spot and a nearby reflected double into one. The focus-lock
+    sum uses the unblurred image. 0 turns the blur off.
+    fit_edge_margin (default 2) is how close to the edges of each half of
+    the image, in sigmas, a spot may be and still be fit by the
+    storm-analysis fitter (it used to be 4). The fit window is 4 sigma
+    wide, so 2 is the smallest value.
+
+    fit_subsample (default 5) is used with the blur: the blurred image is
+    averaged in 5 x 5 pixel blocks and fit with sigma / 5, which is much
+    faster. Results are reported in full-resolution pixels. 1 fits the
+    full-resolution blurred image. It applies to the storm-analysis and
+    correlation fitters; without the blur the full image is always fit.
+
+    display_blurred_image = True (default) shows the blurred image, scaled
+    from 0 to its maximum so the spots are visible. False shows the
+    unblurred image.
+
     offset_spots chooses which spots the offset uses: "both" (default),
     or only the "left" or "right" spot. Both spots are still fit so the
     display shows them, but with one spot the other may be missing.
@@ -302,6 +434,10 @@ class CameraQPD(object):
                  allow_single_fits = False,
                  background = None,                 
                  camera_id = 1,
+                 display_blurred_image = True,
+                 fit_edge_margin = 2.0,
+                 fit_subsample = 5,
+                 gaussian_blur_size = 151,
                  ini_file = None,
                  offset_file = None,
                  pixel_clock = None,
@@ -333,6 +469,11 @@ class CameraQPD(object):
         self.allow_single_fits = allow_single_fits
         self.background = background
         self.background_reference = None
+        self.gaussian_blur_size = checkGaussianBlurSize(gaussian_blur_size)
+        self.display_blurred_image = bool(display_blurred_image)
+        self.fit_edge_margin = checkFitEdgeMargin(fit_edge_margin)
+        self.fit_subsample = checkFitSubsample(fit_subsample, sigma, bool(self.gaussian_blur_size))
+        self.fit_image = None
         self.fit_mode = 1
         self.fit_size = int(1.5 * sigma)
         self.image = None
@@ -530,7 +671,35 @@ class CameraQPD(object):
         return self.cornerDistance(side, center, width, height)
 
     def getImage(self):
-        return [self.image, self.x_off1, self.y_off1, self.x_off2, self.y_off2, self.sigma]
+        return [self.getDisplayImage(), self.x_off1, self.y_off1, self.x_off2, self.y_off2, self.sigma]
+
+    def displayImageIsBlurred(self):
+        """True if getImage() returns the blurred fit image."""
+        return bool(self.display_blurred_image and self.gaussian_blur_size and
+                    self.fit_image is not None and self.fit_image.shape == self.image.shape)
+
+    def getDisplayImage(self):
+        """
+        Return the 8-bit image to display: the unblurred image, or, with
+        display_blurred_image, the blurred fit image scaled from 0 to its
+        maximum.
+        """
+        if not self.displayImageIsBlurred():
+            return self.image
+        maximum = self.getFitImageMax()
+        if maximum <= 0.0:
+            return numpy.zeros(self.fit_image.shape, dtype = numpy.uint8)
+        scaled = self.fit_image * (255.0 / maximum)
+        return numpy.ascontiguousarray(numpy.clip(numpy.rint(scaled), 0, 255).astype(numpy.uint8))
+
+    def getFitImageMax(self):
+        """The maximum of the last image used for fitting, or None."""
+        if self.fit_image is None:
+            return None
+        return float(numpy.max(self.fit_image))
+
+    def setDisplayBlurredImage(self, show):
+        self.display_blurred_image = bool(show)
 
     def getBackgroundFrame(self):
         raw = self.cam.raw_data
@@ -594,6 +763,24 @@ class CameraQPD(object):
         corrected = image.copy()
         corrected[rows, cols] = numpy.clip(difference, 0, 255, out=difference)
         return corrected
+
+    def fitScale(self):
+        """The subsampling factor used for fitting (1 without the blur)."""
+        return self.fit_subsample if self.gaussian_blur_size else 1
+
+    def wrapFitter(self, fitter):
+        """Wrap a fitter made for sigma / fitScale() so it takes full-resolution images."""
+        scale = self.fitScale()
+        return SubsampledFitter(fitter, scale) if scale > 1 else fitter
+
+    def fitImage(self, image):
+        """
+        Return the image used for fitting: a blurred float32 copy if
+        gaussian_blur_size is set, otherwise a plain copy.
+        """
+        if self.gaussian_blur_size:
+            return gaussianBlur(image, self.gaussian_blur_size)
+        return image.copy()
 
     def getZeroDist(self):
         return self.zero_dist
@@ -673,7 +860,8 @@ class CameraQPD(object):
             return [self.last_power, 0, 0]
 
         self.last_power = power
-        data = self.image.copy()
+        data = self.fitImage(self.image)
+        self.fit_image = data
 
         # Determine offset by fitting gaussians to the two beam spots.
         # In the event that only beam spot can be fit then this will
@@ -742,17 +930,19 @@ class CameraQPDCorrFit(CameraQPD):
         self.spot_good = {"left": False, "right": False}
 
         if self.fit_hl is None:
-            roi_size = int(3.0 * self.sigma)
-            self.fit_hl = cl2DG.CorrLockFitter(roi_size = roi_size,
-                                               sigma = self.sigma,
-                                               threshold = 10,
-                                               spots = self.spots_per_side,
-                                               brightness_ratio = self.spot_brightness_ratio)
-            self.fit_hr = cl2DG.CorrLockFitter(roi_size = roi_size,
-                                               sigma = self.sigma,
-                                               threshold = 10,
-                                               spots = self.spots_per_side,
-                                               brightness_ratio = self.spot_brightness_ratio)
+            # With subsampling the fitters see an image fitScale() times smaller.
+            sigma = self.sigma / self.fitScale()
+            roi_size = int(3.0 * sigma)
+            self.fit_hl = self.wrapFitter(cl2DG.CorrLockFitter(roi_size = roi_size,
+                                                               sigma = sigma,
+                                                               threshold = 2,
+                                                               spots = self.spots_per_side,
+                                                               brightness_ratio = self.spot_brightness_ratio))
+            self.fit_hr = self.wrapFitter(cl2DG.CorrLockFitter(roi_size = roi_size,
+                                                               sigma = sigma,
+                                                               threshold = 2,
+                                                               spots = self.spots_per_side,
+                                                               brightness_ratio = self.spot_brightness_ratio))
 
         total_good = 0
         [x1, y1, status] = self.fit_hl.findFitPeak(data[:,:self.half_x])
@@ -803,16 +993,20 @@ class CameraQPDSAFit(CameraQPD):
         self.spot_good = {"left": False, "right": False}
 
         if self.fit_hl is None:
-            self.fit_hl = saLPF.LockPeakFinder(offset = 5.0,
-                                               sigma = self.sigma,
-                                               threshold = 10,
-                                               spots = self.spots_per_side,
-                                               brightness_ratio = self.spot_brightness_ratio)
-            self.fit_hr = saLPF.LockPeakFinder(offset = 5.0,
-                                               sigma = self.sigma,
-                                               threshold = 10,
-                                               spots = self.spots_per_side,
-                                               brightness_ratio = self.spot_brightness_ratio)
+            # With subsampling the fitters see an image fitScale() times smaller.
+            sigma = self.sigma / self.fitScale()
+            self.fit_hl = self.wrapFitter(saLPF.LockPeakFinder(offset = 5.0,
+                                                               sigma = sigma,
+                                                               threshold = 2,
+                                                               spots = self.spots_per_side,
+                                                               brightness_ratio = self.spot_brightness_ratio,
+                                                               margin = self.fit_edge_margin * sigma))
+            self.fit_hr = self.wrapFitter(saLPF.LockPeakFinder(offset = 5.0,
+                                                               sigma = sigma,
+                                                               threshold = 2,
+                                                               spots = self.spots_per_side,
+                                                               brightness_ratio = self.spot_brightness_ratio,
+                                                               margin = self.fit_edge_margin * sigma))
 
         total_good = 0
         [x1, y1, status] = self.fit_hl.findFitPeak(data[:,:self.half_x])

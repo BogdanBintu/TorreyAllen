@@ -70,6 +70,8 @@ class IROffsetMetricTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     def makeQPD(self, metric="horizontal", transpose=True, allow_single_fits=False, **kwds):
+        # These tests check the fit geometry, so the pre-fit blur is off.
+        kwds.setdefault("gaussian_blur_size", 0)
         width, height = (101, 201) if transpose else (201, 101)
         return ir.CameraQPDSAFit(
             allow_single_fits=allow_single_fits, background=0, ini_file="unused.ini",
@@ -145,7 +147,7 @@ class IROffsetMetricTests(unittest.TestCase):
             qpd = ir.CameraQPDSAFit(
                 background=0, ini_file="unused.ini", offset_file=str(self.offset_file),
                 pixel_clock=5, sigma=3.0, x_width=200, y_width=100, transpose=False,
-                offset_metric="upper_corners")
+                offset_metric="upper_corners", gaussian_blur_size=0)
         self.assertAlmostEqual(self.readOffset(qpd, (50, 50), (150, 50)), 0.0)
         self.assertEqual(qpd.fit_hr.findFitPeak.call_args[0][0].shape, (101, 101))
 
@@ -197,7 +199,7 @@ class IROffsetMetricTests(unittest.TestCase):
         qpd = ir.CameraQPDScipyFit(
             background=0, ini_file="unused.ini", offset_file=str(self.offset_file),
             pixel_clock=5, sigma=3.0, x_width=201, y_width=101,
-            offset_metric="euclidean")
+            offset_metric="euclidean", gaussian_blur_size=0)
         rows, cols = numpy.indices(qpd.cam.data.shape)
         qpd.cam.data = numpy.rint(
             180.0 * numpy.exp(-((rows - 30)**2 + (cols - 40)**2) / 18.0) +
