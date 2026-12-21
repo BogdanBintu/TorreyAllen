@@ -14,6 +14,7 @@
 # 
 # Import
 # 
+import math
 import os
 import sys
 import traceback
@@ -307,13 +308,22 @@ class XMLRecipeParser(QtWidgets.QWidget):
                         if not line: break
                         X = [v.strip() for v in line.split(",")]
                         # Columns: x, y[, z[, focus_offset]]. A z of nan
-                        # leaves Z unchanged. Steve writes the focus lock
-                        # offset as a 4th column; it is not used here.
+                        # leaves Z unchanged. A 4th column (Steve's focus
+                        # lock offset) becomes the focus lock target that
+                        # HAL applies with the move; nan or absent keeps the
+                        # current lock target.
+                        focus_offset = None
                         if len(X)==2: 
                             x,y = X
                             z = "nan"
                         elif len(X) in (3, 4):
                             x,y,z = X[:3]
+                            if len(X) == 4:
+                                try:
+                                    if math.isfinite(float(X[3])):
+                                        focus_offset = X[3]
+                                except ValueError:
+                                    pass
                         else:
                             continue
                         print(x,y,z)
@@ -328,6 +338,10 @@ class XMLRecipeParser(QtWidgets.QWidget):
                         
                         z_child = ElementTree.SubElement(new_value, "stage_z")
                         z_child.text = z
+
+                        if focus_offset is not None:
+                            offset_child = ElementTree.SubElement(new_value, "focus_offset")
+                            offset_child.text = focus_offset
 
                 loop_variables = loop_variable_xml.getroot()
 

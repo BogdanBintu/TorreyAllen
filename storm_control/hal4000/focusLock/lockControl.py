@@ -279,6 +279,15 @@ class LockControl(QtCore.QObject):
         # Poll QPD again.
         self.qpd_functionality.getOffset()
 
+    def handleLockTargetRequested(self, target):
+        """
+        Set the lock target requested with a stage move. The stage emits
+        this while the lock is suspended for that move, so the lock will
+        re-engage on the new target.
+        """
+        if self.lock_mode is not None:
+            self.lock_mode.setLockTarget(target)
+
     def handleTCPMessage(self, message):
         """
         Handles TCP messages from tcpControl.TCPControl.
@@ -369,6 +378,10 @@ class LockControl(QtCore.QObject):
             self.qpd_functionality.qpdUpdate.connect(self.handleQPDUpdate)
         elif (name == "z_stage"):
             self.z_stage_functionality = functionality
+            # The motorized Tiger Z stage can ask for a new lock target as
+            # part of a Dave Move Stage (the per-position focus offset).
+            if hasattr(functionality, "lockTargetRequested"):
+                functionality.lockTargetRequested.connect(self.handleLockTargetRequested)
 
     def setTimingFunctionality(self, functionality):
         if self.working:

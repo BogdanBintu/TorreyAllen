@@ -253,9 +253,10 @@ class MotorizedFocusLockTests(unittest.TestCase):
         self.assertEqual(self.fake.speed, 1.0)
         self.assertFalse(any(c.startswith("M Z=") for c in self.fake.commands))
 
-    def moveStage(self, z=math.nan):
-        request = tcpMessage.TCPMessage(message_type="Move Stage",
-            message_data={"stage_x": 100.0, "stage_y": 200.0, "stage_z": z})
+    def moveStage(self, z=math.nan, **extra):
+        data = {"stage_x": 100.0, "stage_y": 200.0, "stage_z": z}
+        data.update(extra)
+        request = tcpMessage.TCPMessage(message_type="Move Stage", message_data=data)
         self.controller.tcpMessage(halMessage.HalMessage(
             m_type="tcp message", data={"tcp message": request}))
         return request
@@ -520,6 +521,105 @@ class MotorizedFocusLockTests(unittest.TestCase):
         reply = self.moveStage(z=math.inf)
         self.assertTrue(reply.hasError())
         self.assertFalse(any(c.startswith("M ") for c in self.fake.commands))
+
+    def watchLockTarget(self):
+        """Record lock target, suspension and motion so far at each request."""
+        seen = []
+        def record(target):
+            seen.append(dict(target=target, suspended=self.stage.focusIsSuspended(),
+                             moves=[c for c in self.fake.commands if c.startswith("M ")]))
+        self.stage.lockTargetRequested.connect(record)
+        self.addCleanup(self.stage.lockTargetRequested.disconnect, record)
+        return seen
+
+    def test_deferred_return_goes_to_new_xyz_and_lock_target(self):
+        # x,y,z,offset: skip the return to the pre-scan focus, move XYZ
+        # straight to the new field and relock on the new target.
+        self.deferReturn()
+        self.assertEqual(self.mode.getLockTarget(), 0.2)
+        seen = self.watchLockTarget()
+        self.fake.commands.clear()
+        reply = self.moveStage(z=45.0, lock_target=0.35)
+        self.assertFalse(reply.hasError(), reply.getErrorMessage())
+        self.assertEqual(seen, [dict(target=0.35, suspended=True, moves=[])])
+        moves = [c for c in self.fake.commands if c.startswith("M ")]
+        self.assertEqual(moves, ["M Z=-450.00", "M X=1000.0 Y=2000.0"])
+        self.assertNotIn("M Z=-460.00", self.fake.commands)
+        self.assertEqual(self.mode.getLockTarget(), 0.35)
+        self.assertTrue(self.mode.amLocked())
+        self.assertFalse(self.mode.capture_target)
+        self.assertFalse(self.controller.encoder_focus_return_pending)
+        self.assertFalse(self.stage.focusIsSuspended())
+        # The lock now holds the new target: a reading at the old offset
+        # asks for a correction.
+        self.sendReading(0.2)
+        self.sendReading(0.2)
+        self.assertTrue(self.corrections)
+
+    def test_deferred_return_with_z_only_keeps_lock_target(self):
+        # x,y,z: move straight to the new Z, lock target unchanged.
+        self.deferReturn()
+        seen = self.watchLockTarget()
+        self.fake.commands.clear()
+        reply = self.moveStage(z=45.0)
+        self.assertFalse(reply.hasError(), reply.getErrorMessage())
+        self.assertEqual(seen, [])
+        self.assertIn("M Z=-450.00", self.fake.commands)
+        self.assertNotIn("M Z=-460.00", self.fake.commands)
+        self.assertEqual(self.mode.getLockTarget(), 0.2)
+        self.assertTrue(self.mode.amLocked())
+
+    def test_deferred_return_xy_only_with_lock_target_uses_saved_focus(self):
+        # x,y,nan,offset: saved focus Z as before, plus the new target.
+        self.deferReturn()
+        seen = self.watchLockTarget()
+        self.fake.commands.clear()
+        reply = self.moveStage(lock_target=-0.1)
+        self.assertFalse(reply.hasError(), reply.getErrorMessage())
+        self.assertEqual([s["target"] for s in seen], [-0.1])
+        self.assertTrue(seen[0]["suspended"])
+        self.assertIn("M Z=-460.00", self.fake.commands)
+        self.assertEqual(self.mode.getLockTarget(), -0.1)
+
+    def test_lock_target_with_plain_xy_move_is_applied_while_suspended(self):
+        self.view.ui.lockButton.click()
+        self.sendReading(0.2)
+        # Without XY feedback a plain XY move would take the old fire-and-
+        # forget path; a lock target forces the verified, suspended move.
+        self.controller.stage_functionality.move_feedback = False
+        seen = self.watchLockTarget()
+        self.fake.commands.clear()
+        reply = self.moveStage(lock_target=0.5)
+        self.assertFalse(reply.hasError(), reply.getErrorMessage())
+        self.assertEqual(seen, [dict(target=0.5, suspended=True, moves=[])])
+        self.assertIn("M X=1000.0 Y=2000.0", self.fake.commands)
+        self.assertEqual(self.mode.getLockTarget(), 0.5)
+        self.assertFalse(self.stage.focusIsSuspended())
+
+    def test_nan_or_bad_lock_target(self):
+        self.view.ui.lockButton.click()
+        self.sendReading(0.2)
+        seen = self.watchLockTarget()
+        reply = self.moveStage(lock_target=math.nan)
+        self.assertFalse(reply.hasError(), reply.getErrorMessage())
+        self.assertEqual(seen, [])
+        for bad in (math.inf, "abc"):
+            self.fake.commands.clear()
+            reply = self.moveStage(z=45.0, lock_target=bad)
+            self.assertTrue(reply.hasError())
+            self.assertIn("lock_target", reply.getErrorMessage())
+            self.assertFalse(any(c.startswith("M ") for c in self.fake.commands))
+        self.assertEqual(seen, [])
+        self.assertEqual(self.mode.getLockTarget(), 0.2)
+
+    def test_lock_target_survives_calibrated_mode_retarget(self):
+        self.selectCalibratedZ("[[42, -400], [46, 0], [50, 400]]")
+        self.view.ui.lockButton.click()
+        self.sendReading(0.2)
+        reply = self.moveStage(z=45.0, lock_target=0.3)
+        self.assertFalse(reply.hasError(), reply.getErrorMessage())
+        self.assertEqual(self.mode.getLockTarget(), 0.3)
+        self.assertTrue(self.mode.amLocked())
 
     def test_combined_return_warns_about_in_bounds_z_error(self):
         self.deferReturn()

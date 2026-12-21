@@ -10,6 +10,7 @@
 # Hazen 09/14
 #
 
+import math
 import os
 import subprocess
 import sys
@@ -936,11 +937,16 @@ class DAMoveStage(DaveAction):
         stage_z = dictionary.get("stage_z")
         if stage_z is None:
             stage_z = float("nan")
+        # Optional focus lock target (from the 4th column of a positions
+        # file). HAL sets it while the lock is suspended for this move.
+        lock_target = dictionary.get("focus_offset")
         if (stage_x is not None) and (stage_y is not None):
             block = ElementTree.Element(str(type(self).__name__))
             addField(block, "stage_x", stage_x)
             addField(block, "stage_y", stage_y)
             addField(block, "stage_z", stage_z)
+            if lock_target is not None and math.isfinite(float(lock_target)):
+                addField(block, "lock_target", float(lock_target))
             return block
 
     ## getDescriptor
@@ -948,7 +954,10 @@ class DAMoveStage(DaveAction):
     # @return A string that describes the action.
     #
     def getDescriptor(self):
-        return "move stage to " + str(self.stage_x) + ", " + str(self.stage_y) + ", " + str(self.stage_z)
+        text = "move stage to " + str(self.stage_x) + ", " + str(self.stage_y) + ", " + str(self.stage_z)
+        if self.lock_target is not None:
+            text += " with focus lock target " + str(self.lock_target)
+        return text
 
     ## setup
     #
@@ -960,16 +969,26 @@ class DAMoveStage(DaveAction):
         self.stage_x = float(node.find("stage_x").text)
         self.stage_y = float(node.find("stage_y").text)
         self.stage_z = float(node.find("stage_z").text)
+        self.lock_target = None
+        if node.find("lock_target") is not None:
+            self.lock_target = float(node.find("lock_target").text)
+            if not math.isfinite(self.lock_target):
+                self.lock_target = None
+        message_data = {"stage_x" : self.stage_x,
+                        "stage_y" : self.stage_y,
+                        "stage_z" : self.stage_z}
+        if self.lock_target is not None:
+            message_data["lock_target"] = self.lock_target
         self.message = tcpMessage.TCPMessage(message_type = "Move Stage",
-                                             message_data = {"stage_x" : self.stage_x,
-                                                             "stage_y" : self.stage_y,
-                                                             "stage_z" : self.stage_z})
+                                             message_data = message_data)
 
         # Create id to indicate required validation
         self.id = self.message.getType() + " "
         self.id += "stage_x: " + str(self.stage_x) + " "
         self.id += "stage_y: " + str(self.stage_y) + " "
         self.id += "stage_z: " + str(self.stage_z)
+        if self.lock_target is not None:
+            self.id += " lock_target: " + str(self.lock_target)
 
 ## DAPause
 #

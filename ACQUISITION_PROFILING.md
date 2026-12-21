@@ -101,9 +101,11 @@ The existing software Z bounds are not collision detection. The current
 root hardware XML and the Bogdan copy have different Z limits. Do not
 change those limits as part of a speed test.
 
-With True, a movie for which Dave's next valid action is an XY-only Move
-Stage (stage_z=nan or omitted), and for which motorized focus lock is active and XY
-feedback enabled, can defer the return to the saved pre-scan Z. The
+With True, a movie for which Dave's next valid action is a Move Stage,
+and for which motorized focus lock is active and XY feedback enabled, can
+defer the return to the saved pre-scan Z. An XY-only move (stage_z=nan or
+omitted) then goes to the saved pre-scan Z; a move with its own stage_z goes
+straight there from the end of the scan, never via the pre-scan Z. The
 opt-in does not change any scan offsets, frame counts, target lock offset,
 or focus thresholds. Both control applications must use the new code;
 the existing Dave XML sequence does not require edits. The Z command is
@@ -129,6 +131,32 @@ A disconnect also requests that return. A motion failure does not cause
 a blind retry: the lock remains suspended until a verified return/move.
 Do not enable the optimization for a trajectory that is not physically
 safe at every intermediate Z.
+
+## Per-position Z and focus lock target from a positions file
+
+A Dave positions file (the `file_path` of a `loop_variable`) may have
+2, 3 or 4 columns: `x,y[,z[,focus_offset]]`. Steve's "Record current
+position" writes all four. Per row:
+
+| Columns | Z after the scan | Focus lock target |
+| --- | --- | --- |
+| `x,y` (or z = nan) | saved pre-scan Z (as before) | unchanged |
+| `x,y,z` | moves straight to z | unchanged |
+| `x,y,z,offset` | moves straight to z | set to offset |
+
+A nan offset leaves the target unchanged. Dave sends the offset with the
+Move Stage (`lock_target`, microns, the same units as Set Lock Target).
+HAL's Tiger module applies it only after it has suspended the lock for
+that move, so the lock re-engages on the new target and never corrects
+toward the previous field's target at the new position. A lock target
+requires the motorized Z focus lock; an invalid value fails the move
+before any motion. Don't also put `<lock_target>` in the same `<movie>`:
+its separate Set Lock Target runs after the move and would override the
+file's offset.
+
+"Moves straight to z" uses the deferred return above, so it applies only
+with `combine_focus_return_with_xy` True. Otherwise HAL returns Z to the
+pre-scan focus first, as before, then moves to z.
 
 In the JSONL traces, `encoder focus return deferred` marks the deferred
 state, with `awaiting_idle=True` and no actual Z readback. The

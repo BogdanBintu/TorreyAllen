@@ -201,6 +201,11 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
     """
     feedbackMoveFinished = QtCore.pyqtSignal(object)
     focusSearchPosition = QtCore.pyqtSignal(object)
+    # A Dave Move Stage may carry a new focus lock target (offset, microns).
+    # Emitted on the GUI thread once the lock is suspended for that move, so
+    # the lock re-engages on the new target and never corrects toward the
+    # old one at the new field. LockControl connects to it.
+    lockTargetRequested = QtCore.pyqtSignal(float)
 
     def __init__(self, update_interval = None, velocity = None, encoder_scan = None,
                  xy_is_moving = None, **kwds):
@@ -1074,6 +1079,20 @@ class TigerController(stageModule.StageModule):
                 keep_z = math.isnan(z_target)
                 if math.isinf(z_target):
                     raise ValueError("stage_z must be finite or NaN")
+                # Optional new focus lock target for this field. NaN or
+                # absent leaves the current lock target unchanged.
+                value = tcp_message.getData("lock_target", None)
+                try:
+                    lock_target = None if value is None else float(value)
+                except (TypeError, ValueError):
+                    raise ValueError("lock_target must be a number, not {!r}".format(value))
+                if lock_target is not None and math.isnan(lock_target):
+                    lock_target = None
+                if lock_target is not None:
+                    if math.isinf(lock_target):
+                        raise ValueError("lock_target must be finite or NaN")
+                    if self.z_stage_fn is None or not self.z_stage_fn.focus_lock_enabled:
+                        raise tiger.TigerMoveError("lock_target requires the motorized Z focus lock")
                 if self.z_stage_fn is not None and self.z_stage_fn.feedback_move_active:
                     raise tiger.TigerMoveError("Wait for the motorized Z move or focus search to finish")
             except (TypeError, ValueError, tiger.TigerMoveError) as error:
@@ -1084,7 +1103,7 @@ class TigerController(stageModule.StageModule):
             # Preserve XY-only behavior for NaN. Every other value,
             # including zero/negative positions, requests verified motorized Z.
             returning_focus = self.encoder_focus_return_pending
-            if keep_z and not fn.move_feedback and not returning_focus:
+            if keep_z and not fn.move_feedback and not returning_focus and lock_target is None:
                 super().tcpMessage(message)
                 return
             message.addResponse(halMessage.HalMessageResponse(
@@ -1110,6 +1129,14 @@ class TigerController(stageModule.StageModule):
                     z_fn.beginFeedbackMove(encoder_return=returning_focus)
                 if returning_focus:
                     self.encoder_return_timer.stop()
+                if lock_target is not None:
+                    # The lock is suspended now (XY and, if used, Z feedback
+                    # moves are active), and stays so until this move's
+                    # worker finishes. Apply the new target before it can
+                    # re-engage.
+                    self.z_stage_fn.lockTargetRequested.emit(lock_target)
+                    acquisitionTiming.event("focus lock target set for move",
+                                            lock_target=lock_target)
             except Exception as error:
                 if xy_started:
                     fn.handleFeedbackMoveFinished(None)

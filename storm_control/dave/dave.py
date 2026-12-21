@@ -101,10 +101,12 @@ class CommandEngine(QtCore.QObject):
             upcoming = None if next_command is None else next_command.getMessage()
             # An advisory hint, never a request to move before Dave's explicit
             # next Move Stage arrives. Final movies and old/manual clients
-            # retain immediate focus return.
+            # retain immediate focus return. With it, HAL skips returning Z
+            # to the pre-scan focus and lets the next move go straight to its
+            # target: the saved focus Z for an XY-only move, or the move's
+            # own stage_z when it has one.
             follows_xy = (not test_mode and not command.shouldPause() and
-                          upcoming is not None and upcoming.isType("Move Stage") and
-                          math.isnan(float(upcoming.getData("stage_z", math.nan))))
+                          upcoming is not None and upcoming.isType("Move Stage"))
             request.addData("followed_by_xy_move", follows_xy)
         token = None
         if acquisitionTiming.enabled():
