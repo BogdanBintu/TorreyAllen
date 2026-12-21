@@ -49,8 +49,8 @@ class PositionBatchTests(unittest.TestCase):
             self.view.savePositions(name)
             with open(name) as handle:
                 self.assertEqual(handle.read().splitlines(),
-                                 ["1.00,2.00,3.00", "100.00,200.00,-1.00",
-                                  "-10.00,23.00,14.20", "100.00,200.00,-1.00"])
+                                 ["1.00,2.00,3.00", "100.00,200.00,nan",
+                                  "-10.00,23.00,14.20", "100.00,200.00,nan"])
 
     def test_batch_scene_bounds_match_single_insertion_and_ignore_duplicate_id(self):
         route = [(-7000, -100), (10, 500), (3000, 800)]
@@ -63,7 +63,7 @@ class PositionBatchTests(unittest.TestCase):
         self.assertEqual(len(self.store.getScene().items()), len(route))
         self.assertEqual(self.store.getScene().sceneRect(), single.getScene().sceneRect())
 
-    def test_load_positions_preserves_xyz_and_ignores_invalid_rows(self):
+    def test_load_positions_preserves_xyz_nan_z_and_ignores_invalid_rows(self):
         with tempfile.TemporaryDirectory() as directory:
             name = os.path.join(directory, "positions.txt")
             with open(name, "w") as handle:
@@ -71,7 +71,7 @@ class PositionBatchTests(unittest.TestCase):
             self.view.loadPositions(name)
         model = self.view.position_list_model
         self.assertEqual([model.item(i).text() for i in range(model.rowCount())],
-                         ["1.00,2.00", "3.00,4.00,5.00", "8.00,9.00"])
+                         ["1.00,2.00", "3.00,4.00,5.00", "6.00,7.00", "8.00,9.00"])
 
     def test_empty_batch_is_noop(self):
         self.view.addPositions([])

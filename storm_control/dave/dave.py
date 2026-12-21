@@ -11,6 +11,7 @@
 #
 
 # Common
+import math
 import os
 import sys
 import traceback
@@ -103,7 +104,7 @@ class CommandEngine(QtCore.QObject):
             # retain immediate focus return.
             follows_xy = (not test_mode and not command.shouldPause() and
                           upcoming is not None and upcoming.isType("Move Stage") and
-                          upcoming.getData("stage_z", -1.0) == -1.0)
+                          math.isnan(float(upcoming.getData("stage_z", math.nan))))
             request.addData("followed_by_xy_move", follows_xy)
         token = None
         if acquisitionTiming.enabled():

@@ -102,7 +102,7 @@ root hardware XML and the Bogdan copy have different Z limits. Do not
 change those limits as part of a speed test.
 
 With True, a movie for which Dave's next valid action is an XY-only Move
-Stage (stage_z=-1), and for which motorized focus lock is active and XY
+Stage (stage_z=nan or omitted), and for which motorized focus lock is active and XY
 feedback enabled, can defer the return to the saved pre-scan Z. The
 opt-in does not change any scan offsets, frame counts, target lock offset,
 or focus thresholds. Both control applications must use the new code;

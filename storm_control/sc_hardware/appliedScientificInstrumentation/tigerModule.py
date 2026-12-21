@@ -1067,10 +1067,13 @@ class TigerController(stageModule.StageModule):
             return
         if tcp_message.isType("Move Stage") and not tcp_message.isTest():
             try:
-                value = tcp_message.getData("stage_z", -1.0)
-                z_target = -1.0 if value is None else float(value)
-                if not math.isfinite(z_target):
-                    raise ValueError("stage_z must be finite")
+                # NaN (or no stage_z) means leave Z unchanged. Every other
+                # value, including -1 and other negatives, is a real Z target.
+                value = tcp_message.getData("stage_z", None)
+                z_target = math.nan if value is None else float(value)
+                keep_z = math.isnan(z_target)
+                if math.isinf(z_target):
+                    raise ValueError("stage_z must be finite or NaN")
                 if self.z_stage_fn is not None and self.z_stage_fn.feedback_move_active:
                     raise tiger.TigerMoveError("Wait for the motorized Z move or focus search to finish")
             except (TypeError, ValueError, tiger.TigerMoveError) as error:
@@ -1078,10 +1081,10 @@ class TigerController(stageModule.StageModule):
                 message.addResponse(halMessage.HalMessageResponse(
                     source=self.module_name, data={"handled": True}))
                 return
-            # Preserve XY-only behavior for the sentinel. Every other value,
+            # Preserve XY-only behavior for NaN. Every other value,
             # including zero/negative positions, requests verified motorized Z.
             returning_focus = self.encoder_focus_return_pending
-            if z_target == -1.0 and not fn.move_feedback and not returning_focus:
+            if keep_z and not fn.move_feedback and not returning_focus:
                 super().tcpMessage(message)
                 return
             message.addResponse(halMessage.HalMessageResponse(
@@ -1093,13 +1096,13 @@ class TigerController(stageModule.StageModule):
                         (self.encoder_scan is not None and self.encoder_scan.scan_started)):
                     raise tiger.TigerMoveError("Cannot move the stage during an encoder movie")
                 raw_z = None
-                if z_target != -1.0 or returning_focus:
+                if not keep_z or returning_focus:
                     z_fn = self.z_stage_fn
                     if z_fn is None:
                         raise tiger.TigerMoveError("stage_z requires a configured motorized z_stage")
-                    # The sentinel uses the measured *previous* focus Z as
-                    # the first guess at the next FOV. Explicit Z still wins.
-                    target = -self.encoder_focus_z if z_target == -1.0 else z_target
+                    # NaN uses the measured *previous* focus Z as the
+                    # first guess at the next FOV. Explicit Z still wins.
+                    target = -self.encoder_focus_z if keep_z else z_target
                     raw_z = z_fn.feedbackTarget(target)
                 fn.beginFeedbackMove()
                 xy_started = True
@@ -1122,7 +1125,7 @@ class TigerController(stageModule.StageModule):
                     else:
                         pos = self.moveXYZWithFeedback(
                             x, y, raw_z, returning_focus=returning_focus,
-                            use_saved_focus=returning_focus and z_target == -1.0)
+                            use_saved_focus=returning_focus and keep_z)
                     if returning_focus:
                         self.encoder_focus_z = None
                         self.encoder_focus_return_pending = False

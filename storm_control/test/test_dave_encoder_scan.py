@@ -37,7 +37,7 @@ class DaveEncoderTests(unittest.TestCase):
         move = daveActions.DAMoveStage()
         move.setup(ElementTree.fromstring(
             "<DAMoveStage><stage_x>100</stage_x><stage_y>200</stage_y>"
-            "<stage_z>-1</stage_z></DAMoveStage>"))
+            "<stage_z>nan</stage_z></DAMoveStage>"))
         engine = dave.CommandEngine()
         with mock.patch.object(movie, "start"):
             engine.startCommand(movie, next_command=move)
@@ -97,7 +97,7 @@ class DaveEncoderTests(unittest.TestCase):
         parser.convertToDaveXMLPrimitives(primitive, recipe)
         branch = primitive.find("branch")
         self.assertEqual([node.tag for node in branch], ["DAMoveStage", "DATakeMovie"])
-        self.assertEqual(branch.findtext("DAMoveStage/stage_z"), "-1.0")
+        self.assertEqual(branch.findtext("DAMoveStage/stage_z"), "nan")
         self.assertEqual(branch.findtext("DATakeMovie/reuse_encoder_scan"), "True")
 
     def make_controller(self):

@@ -438,6 +438,24 @@ class FocusLock(halModule.HalModule):
 
         elif message.isType("tcp message"):
 
+            # Steve's 'Record current position' asks for the focus lock offset
+            # along with the stage position. The stage module answers the
+            # XYZ part of the same message.
+            tcp_message = message.getData()["tcp message"]
+            if (tcp_message.isType("Get Stage Position") and
+                    tcp_message.getData("include_focus_offset", False)):
+                if not tcp_message.isTest():
+                    offset = self.control.getQPDOffset()
+                    if offset is None:
+                        tcp_message.setError(True,
+                                             "The focus lock has no valid IR offset reading. "
+                                             "Check that the IR laser is on and the sum signal is good.")
+                    else:
+                        tcp_message.addResponse("focus_offset", offset)
+                message.addResponse(halMessage.HalMessageResponse(source = self.module_name,
+                                                                  data = {"handled" : True}))
+                return
+
             # See control handles this message.
             handled = self.control.handleTCPMessage(message)
 

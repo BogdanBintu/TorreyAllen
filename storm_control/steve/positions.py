@@ -29,13 +29,20 @@ class PositionItem(steveItems.SteveItem):
     rectangle_size = 1
     selected_pen = QtGui.QPen(QtGui.QColor(255,0,0))
 
-    def __init__(self, a_point = None, z_um = None, **kwds):
+    def __init__(self, a_point = None, z_um = None, focus_offset = None, **kwds):
         super().__init__(**kwds)
 
         self.a_point = None
         self.z_um = None if z_um is None else float(z_um)
+        # NaN (or None) means no Z: the stage Z is left unchanged.
+        if self.z_um is not None and math.isnan(self.z_um):
+            self.z_um = None
         if self.z_um is not None and not math.isfinite(self.z_um):
-            raise ValueError("Position Z must be finite")
+            raise ValueError("Position Z must be finite or nan")
+        # Focus lock (IR / QPD) offset in microns when the position was recorded.
+        self.focus_offset = None if focus_offset is None else float(focus_offset)
+        if self.focus_offset is not None and not math.isfinite(self.focus_offset):
+            raise ValueError("Position focus offset must be finite")
         self.text = None
         self.x_size = coord.umToPix(self.rectangle_size)
         self.y_size = coord.umToPix(self.rectangle_size)
@@ -67,8 +74,13 @@ class PositionItem(steveItems.SteveItem):
     def setLocation(self, a_point):
         self.a_point = a_point
         self.text = "{0:.2f},{1:.2f}".format(a_point.x_um, a_point.y_um)
-        if self.z_um is not None:
-            self.text += ",{0:.2f}".format(self.z_um)
+        if self.z_um is not None or self.focus_offset is not None:
+            # The offset is always the 4th column, so keep a Z column
+            # (nan = leave Z unchanged) in front of it.
+            self.text += ",nan" if self.z_um is None else ",{0:.2f}".format(self.z_um)
+        if self.focus_offset is not None:
+            # Microns with nm resolution, matching the focus lock target.
+            self.text += ",{0:.3f}".format(self.focus_offset)
         self.graphics_item.setPos(a_point.x_pix - 0.5 * self.x_size,
                                   a_point.y_pix - 0.5 * self.y_size)
 
@@ -90,8 +102,11 @@ class PositionItemLoader(steveItems.SteveItemLoader):
     """
     Creates a PositionItem from saved data.
     """
-    def load(self, directory, x, y, z = None):
-        return PositionItem(coord.Point(float(x), float(y), "um"), z_um=z)
+    def load(self, directory, x, y, z = None, focus_offset = None):
+        if focus_offset is not None and not math.isfinite(float(focus_offset)):
+            focus_offset = None
+        return PositionItem(coord.Point(float(x), float(y), "um"), z_um=z,
+                            focus_offset=focus_offset)
 
 
 class Positions(QtWidgets.QListView):
@@ -124,12 +139,17 @@ class Positions(QtWidgets.QListView):
         # Set mosaic file loader. This handles loading PositionItems from a mosaic file.
         self.item_store.addLoader(PositionItem.data_type, PositionItemLoader())
 
-    def addPosition(self, pos, z_um = None):
-        self.addPositions(((pos, z_um),))
+    def addPosition(self, pos, z_um = None, focus_offset = None):
+        self.addPositions(((pos, z_um, focus_offset),))
 
     def addPositions(self, positions):
-        """Append (coord.Point, optional Z) pairs in route order as a batch."""
-        position_items = [PositionItem(pos, z_um=z_um) for pos, z_um in positions]
+        """
+        Append (coord.Point, optional Z[, optional focus offset]) tuples
+        in route order as a batch.
+        """
+        position_items = [PositionItem(pos[0], z_um=pos[1],
+                                       focus_offset=pos[2] if len(pos) > 2 else None)
+                          for pos in positions]
         if not position_items:
             return
         standard_items = [PositionsStandardItem(position_item=item)
@@ -227,6 +247,7 @@ class Positions(QtWidgets.QListView):
             self.handleCurrentPositionError("Steve is communicating with HAL. Try again when it finishes.")
             return
         request = comm.CommMessagePosition(include_z=True,
+                                          include_focus_offset=True,
                                           finalizer_fn=self.handleCurrentPosition,
                                           error_fn=self.handleCurrentPositionError)
         if self.comm.sendMessage(request) is False:
@@ -242,7 +263,18 @@ class Positions(QtWidgets.QListView):
                 "HAL did not return valid X, Y and motorized Z positions. "
                 "Install the HAL part of the Record current position update.")
             return
-        self.addPosition(coord.Point(xyz[0], xyz[1], "um"), z_um=xyz[2])
+        try:
+            focus_offset = float(response.getResponse("focus_offset"))
+            if not math.isfinite(focus_offset):
+                raise ValueError("Nonfinite focus offset")
+        except (TypeError, ValueError):
+            self.handleCurrentPositionError(
+                "HAL did not return a valid focus lock offset. "
+                "Install the HAL part of the focus offset update and check that "
+                "the focus lock is running with a good IR signal.")
+            return
+        self.addPosition(coord.Point(xyz[0], xyz[1], "um"), z_um=xyz[2],
+                         focus_offset=focus_offset)
 
     def handleCurrentPositionError(self, message):
         QtWidgets.QMessageBox.warning(self, "Record current position", str(message))
@@ -290,10 +322,15 @@ class Positions(QtWidgets.QListView):
             for line in fp:
                 try:
                     values = [float(value) for value in line.strip().split(",")]
-                    if len(values) not in (2, 3) or not all(math.isfinite(value) for value in values):
+                    if len(values) not in (2, 3, 4) or not all(math.isfinite(value) for value in values[:2]):
                         continue
-                    z_um = values[2] if len(values) == 3 else None
-                    new_positions.append((coord.Point(values[0], values[1], "um"), z_um))
+                    # A nan Z means leave Z unchanged.
+                    z_um = values[2] if len(values) >= 3 and math.isfinite(values[2]) else None
+                    if len(values) >= 3 and math.isinf(values[2]):
+                        continue
+                    # A 'nan' offset marks a row that was saved without one.
+                    focus_offset = values[3] if len(values) == 4 and math.isfinite(values[3]) else None
+                    new_positions.append((coord.Point(values[0], values[1], "um"), z_um, focus_offset))
                 except ValueError:
                     pass
         self.addPositions(new_positions)
@@ -308,15 +345,19 @@ class Positions(QtWidgets.QListView):
 
     def savePositions(self, filename):
         items = list(self.item_store.itemIterator(item_type = PositionItem))
-        include_z = any(item.z_um is not None for item in items)
+        include_offset = any(item.focus_offset is not None for item in items)
+        include_z = include_offset or any(item.z_um is not None for item in items)
         with open(filename, "w") as fp:
             for item in items:
                 text = item.getText()
-                # Keep a rectangular XYZ file if old cursor positions are
-                # mixed with current-stage recordings. -1 leaves Z unchanged
-                # when this row is later used by Dave.
-                if include_z and item.z_um is None:
-                    text += ",-1.00"
+                # Keep a rectangular file if old cursor positions are mixed
+                # with current-stage recordings. A nan Z leaves Z unchanged
+                # when this row is later used by Dave; a nan offset marks a
+                # missing focus offset (columns are x,y,z,focus_offset).
+                if include_z and item.z_um is None and item.focus_offset is None:
+                    text += ",nan"
+                if include_offset and item.focus_offset is None:
+                    text += ",nan"
                 fp.write(text + '\n')
 
     def setMosaicEventCoord(self, a_coord):

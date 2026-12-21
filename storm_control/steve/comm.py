@@ -200,10 +200,16 @@ class CommMessagePosition(CommMessage):
     Query current stage position.
     """
     @hdebug.debug
-    def __init__(self, include_z = False, **kwds):
+    def __init__(self, include_z = False, include_focus_offset = False, **kwds):
         super().__init__(**kwds)
 
-        data = {"include_z": True} if include_z else {}
+        data = {}
+        if include_z:
+            data["include_z"] = True
+        if include_focus_offset:
+            # Answered by HAL's focus lock module with the current IR (QPD)
+            # offset in microns, the same units as 'Set Lock Target'.
+            data["include_focus_offset"] = True
         self.tcp_message = tcpMessage.TCPMessage(message_type = "Get Stage Position",
                                                message_data = data)
 

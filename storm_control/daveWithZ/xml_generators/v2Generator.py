@@ -305,12 +305,17 @@ class XMLRecipeParser(QtWidgets.QWidget):
                     while True:
                         line = pos_fp.readline()
                         if not line: break
-                        X = line.split(",")
+                        X = [v.strip() for v in line.split(",")]
+                        # Columns: x, y[, z[, focus_offset]]. A z of nan
+                        # leaves Z unchanged. Steve writes the focus lock
+                        # offset as a 4th column; it is not used here.
                         if len(X)==2: 
                             x,y = X
-                            z = -1
-                        elif len(X)==3: 
-                            x,y,z = X
+                            z = "nan"
+                        elif len(X) in (3, 4):
+                            x,y,z = X[:3]
+                        else:
+                            continue
                         new_value = ElementTree.SubElement(new_loop_variable, "value")
                         new_value.text = "\n"
 

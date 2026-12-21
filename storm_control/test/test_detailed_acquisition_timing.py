@@ -119,7 +119,7 @@ class QtTraceTests(TraceFixture):
         engine.HALClient = FakeClient()
         recipes = [
             (daveActions.DAMoveStage,
-             "<DAMoveStage><stage_x>1</stage_x><stage_y>2</stage_y><stage_z>-1</stage_z></DAMoveStage>"),
+             "<DAMoveStage><stage_x>1</stage_x><stage_y>2</stage_y><stage_z>nan</stage_z></DAMoveStage>"),
             (daveActions.DACheckFocus, "<DACheckFocus><num_focus_checks>50</num_focus_checks></DACheckFocus>"),
             (daveActions.DATakeMovie, "<DATakeMovie><name>movie</name><length>40</length></DATakeMovie>"),
         ]

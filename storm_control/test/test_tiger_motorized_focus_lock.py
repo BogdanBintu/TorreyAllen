@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from dataclasses import replace
+import math
 import time
 import unittest
 from unittest import mock
@@ -252,7 +253,7 @@ class MotorizedFocusLockTests(unittest.TestCase):
         self.assertEqual(self.fake.speed, 1.0)
         self.assertFalse(any(c.startswith("M Z=") for c in self.fake.commands))
 
-    def moveStage(self, z=-1.0):
+    def moveStage(self, z=math.nan):
         request = tcpMessage.TCPMessage(message_type="Move Stage",
             message_data={"stage_x": 100.0, "stage_y": 200.0, "stage_z": z})
         self.controller.tcpMessage(halMessage.HalMessage(
@@ -378,7 +379,7 @@ class MotorizedFocusLockTests(unittest.TestCase):
     def test_real_worker_completes_feedback_before_tcp_ack(self):
         self.deferReturn()
         request = tcpMessage.TCPMessage(message_type="Move Stage",
-            message_data={"stage_x": 100.0, "stage_y": 200.0, "stage_z": -1.0})
+            message_data={"stage_x": 100.0, "stage_y": 200.0, "stage_z": math.nan})
         message = halMessage.HalMessage(m_type="tcp message", data={"tcp message": request})
         message.source = mock.Mock(module_name="tcp_control")
         observed = []
@@ -503,6 +504,22 @@ class MotorizedFocusLockTests(unittest.TestCase):
         self.assertNotIn("M Z=-460.00", self.fake.commands)
         self.assertEqual(self.stage.getCurrentPosition(), 45.0)
         self.assertFalse(self.controller.encoder_focus_return_pending)
+
+    def test_minus_one_is_a_real_z_target_and_nan_keeps_z(self):
+        # NaN, not -1, means "leave Z unchanged".
+        self.fake.commands.clear()
+        reply = self.moveStage(z=-1.0)
+        self.assertFalse(reply.hasError(), reply.getErrorMessage())
+        self.assertIn("M Z=10.00", self.fake.commands)  # -1 um in Tiger units
+        self.fake.commands.clear()
+        reply = self.moveStage(z=math.nan)
+        self.assertFalse(reply.hasError(), reply.getErrorMessage())
+        self.assertEqual([c for c in self.fake.commands if c.startswith("M ")],
+                         ["M X=1000.0 Y=2000.0"])
+        self.fake.commands.clear()
+        reply = self.moveStage(z=math.inf)
+        self.assertTrue(reply.hasError())
+        self.assertFalse(any(c.startswith("M ") for c in self.fake.commands))
 
     def test_combined_return_warns_about_in_bounds_z_error(self):
         self.deferReturn()

@@ -6,6 +6,8 @@ position if the focus lock is locked, etc.
 Hazen 04/17
 """
 
+import math
+
 from PyQt5 import QtCore
 import tifffile
 
@@ -42,6 +44,23 @@ class LockControl(QtCore.QObject):
     
     def getLockTarget(self):
         return self.lock_mode.getLockTarget()
+
+    def getQPDOffset(self):
+        """
+        The current focus lock (IR / QPD) offset in microns, or None if
+        there is no valid reading. This is the value shown as the offset
+        in the focus lock display and has the same units as the lock target.
+        """
+        if self.lock_mode is None:
+            return None
+        qpd_state = self.lock_mode.getQPDState()
+        if qpd_state is None or not qpd_state.get("is_good"):
+            return None
+        try:
+            offset = float(qpd_state.get("offset"))
+        except (TypeError, ValueError):
+            return None
+        return offset if math.isfinite(offset) else None
 
     def getQPDSumSignal(self):
         qpd_state = self.lock_mode.getQPDState()

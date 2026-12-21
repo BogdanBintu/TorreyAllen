@@ -932,7 +932,10 @@ class DAMoveStage(DaveAction):
         print(dictionary)
         stage_x = dictionary.get("stage_x")
         stage_y = dictionary.get("stage_y")
-        stage_z = dictionary.get("stage_z",-1.0)
+        # NaN means leave Z unchanged; any other value is a Z target.
+        stage_z = dictionary.get("stage_z")
+        if stage_z is None:
+            stage_z = float("nan")
         if (stage_x is not None) and (stage_y is not None):
             block = ElementTree.Element(str(type(self).__name__))
             addField(block, "stage_x", stage_x)
