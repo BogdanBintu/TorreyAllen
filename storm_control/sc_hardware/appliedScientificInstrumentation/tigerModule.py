@@ -110,10 +110,18 @@ class TigerStageFunctionality(stageModule.StageFunctionalityNF):
             raise ValueError("Invalid XY move feedback settings")
         self.feedbackMoveFinished.connect(self.handleFeedbackMoveFinished)
 
+        self.velocity = float(velocity)
         self.mustRun(task = self.stage.setVelocity,
                      args = [velocity, velocity])
-        
-#        self.stage.setVelocity(velocity, velocity)
+
+    def applyVelocity(self, velocity):
+        """
+        Set the XY speed (mm/s). Caller holds the Tiger mutex. Used when
+        a HAL parameters file sets tiger_controller.xy_stage.velocity.
+        """
+        self.stage.setVelocity(velocity, velocity)
+        self.velocity = float(velocity)
+        self.max_velocity = 1.0e+3 * self.velocity
 
     # Do not allow software manual/drag moves while the encoder scan or its
     # deferred return owns the motion. Dave's verified move uses its own path.
@@ -549,6 +557,10 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
 #
 class TigerController(stageModule.StageModule):
     encoderFilmFinished = QtCore.pyqtSignal()
+    # Allowed XY speeds (mm/s) from HAL parameter files. ASI documents
+    # 7.5 mm/s as this stage's maximum.
+    XY_MIN_VELOCITY = 0.01
+    XY_MAX_VELOCITY = 7.5
 
     def __init__(self, module_params = None, qt_settings = None, **kwds):
         super().__init__(**kwds)
@@ -572,7 +584,10 @@ class TigerController(stageModule.StageModule):
         self.encoder_polling_timers = []
         self.encoder_cameras = {}
         self.encoder_trigger_sources = set()
+        # This module's section in HAL parameter files: encoder_scan (when
+        # supported) and xy_stage (speed), despite the name.
         self.encoder_parameters = params.StormXMLObject()
+        self.xy_default_velocity = None
         scan_p = self.encoder_parameters.addSubSection("encoder_scan")
         scan_p.add(params.ParameterSetBoolean(name = "enabled", value = False))
         scan_p.add(params.ParameterSetBoolean(name = "combine_focus_return_with_xy", value = False))
@@ -657,6 +672,19 @@ class TigerController(stageModule.StageModule):
             if self.z_stage_fn is not None and self.stage_functionality is not None:
                 self.stage_functionality.isMoving.connect(self.handleXYMoving)
 
+            if self.stage_functionality is not None:
+                # XY speed in HAL parameter files (tiger_controller.xy_stage
+                # .velocity, mm/s). The hardware configuration's xy_stage
+                # velocity is the default, used when a file leaves it out.
+                self.xy_default_velocity = self.stage_functionality.velocity
+                xy_p = self.encoder_parameters.addSubSection("xy_stage")
+                xy_p.add(params.ParameterRangeFloat(
+                    description = "XY stage speed (mm/s)",
+                    name = "velocity",
+                    value = self.xy_default_velocity,
+                    min_value = self.XY_MIN_VELOCITY,
+                    max_value = max(self.XY_MAX_VELOCITY, self.xy_default_velocity)))
+
         else:
             self.controller = None
     
@@ -700,14 +728,38 @@ class TigerController(stageModule.StageModule):
     def handleXYMoving(self, moving):
         self.z_stage_fn.invalidateFocusSample()
 
-    def updateEncoderParameters(self, message, settings):
-        if self.encoder_focus_return_pending:
-            self.runEncoderTask(self.restoreDeferredFocusZ)
-            self.encoderFilmFinished.emit()
-        if self.encoder_scan is not None:
-            self.runEncoderTask(lambda: self.encoder_scan.apply_settings(settings))
-        for name in settings.__dataclass_fields__:
-            self.encoder_parameters.setv("encoder_scan." + name, getattr(settings, name))
+    def hasHalParameters(self):
+        """True if this module has a section in HAL parameter files."""
+        return self.encoder_scan_supported or self.stage_functionality is not None
+
+    def checkXYVelocity(self, value):
+        try:
+            velocity = float(value)
+        except (TypeError, ValueError):
+            raise halExceptions.HardwareException(
+                "tiger_controller.xy_stage.velocity must be a number, not {!r}".format(value))
+        maximum = max(self.XY_MAX_VELOCITY, self.xy_default_velocity)
+        if not (math.isfinite(velocity) and self.XY_MIN_VELOCITY <= velocity <= maximum):
+            raise halExceptions.HardwareException(
+                "tiger_controller.xy_stage.velocity must be between {} and {} mm/s, not {}".format(
+                    self.XY_MIN_VELOCITY, maximum, value))
+        return velocity
+
+    def updateParameters(self, message, settings, xy_velocity):
+        if settings is not None:
+            if self.encoder_focus_return_pending:
+                self.runEncoderTask(self.restoreDeferredFocusZ)
+                self.encoderFilmFinished.emit()
+            if self.encoder_scan is not None:
+                self.runEncoderTask(lambda: self.encoder_scan.apply_settings(settings))
+            for name in settings.__dataclass_fields__:
+                self.encoder_parameters.setv("encoder_scan." + name, getattr(settings, name))
+        if xy_velocity is not None:
+            # Under the Tiger mutex, so it never interleaves with a move
+            # command from another worker.
+            self.runEncoderTask(lambda: self.stage_functionality.applyVelocity(xy_velocity))
+            self.encoder_parameters.setv("xy_stage.velocity", xy_velocity)
+            acquisitionTiming.event("Tiger XY velocity set", velocity_mm_per_s=xy_velocity)
         message.addResponse(halMessage.HalMessageResponse(
             source = self.module_name,
             data = {"new parameters" : self.encoder_parameters.copy()}))
@@ -911,34 +963,43 @@ class TigerController(stageModule.StageModule):
                 self.encoder_trigger_sources.add(message.getSourceName())
 
         elif message.isType("configure1"):
-            if self.encoder_scan_supported:
+            if self.hasHalParameters():
                 self.sendMessage(halMessage.HalMessage(
                     m_type = "initial parameters",
                     data = {"parameters" : self.encoder_parameters.copy()}))
 
         elif message.isType("current parameters"):
-            if self.encoder_scan_supported:
+            if self.hasHalParameters():
                 message.addResponse(halMessage.HalMessageResponse(
                     source = self.module_name,
                     data = {"parameters" : self.encoder_parameters.copy()}))
                 return True
 
         elif message.isType("new parameters"):
-            if self.encoder_scan_for_film:
-                raise EncoderScanError("Cannot change encoder parameters during a film")
             root = message.getData()["parameters"]
             module_p = root.get(self.module_name) if root.has(self.module_name) else None
             scan_p = module_p.get("encoder_scan") if module_p is not None and module_p.has("encoder_scan") else None
-            if not self.encoder_scan_supported and scan_p is None:
+            xy_p = module_p.get("xy_stage") if module_p is not None and module_p.has("xy_stage") else None
+            if not self.hasHalParameters() and scan_p is None:
                 return False
+            if self.encoder_scan_for_film:
+                raise EncoderScanError("Cannot change Tiger parameters during a film")
+            settings = None
+            if self.encoder_scan_supported or scan_p is not None:
+                defaults = EncoderScanSettings()
+                settings = EncoderScanSettings(**{
+                    name: scan_p.get(name, getattr(defaults, name)) if scan_p is not None
+                    else getattr(defaults, name) for name in defaults.__dataclass_fields__})
+            xy_velocity = None
+            if self.stage_functionality is not None:
+                # Left out of the file -> the hardware configuration's speed.
+                xy_velocity = self.checkXYVelocity(
+                    xy_p.get("velocity", self.xy_default_velocity) if xy_p is not None
+                    else self.xy_default_velocity)
             message.addResponse(halMessage.HalMessageResponse(
                 source = self.module_name,
                 data = {"old parameters" : self.encoder_parameters.copy()}))
-            defaults = EncoderScanSettings()
-            settings = EncoderScanSettings(**{
-                name: scan_p.get(name, getattr(defaults, name)) if scan_p is not None
-                else getattr(defaults, name) for name in defaults.__dataclass_fields__})
-            if settings.enabled:
+            if settings is not None and settings.enabled:
                 if self.encoder_scan is None:
                     raise EncoderScanError("Set encoder_scan_supported=True in the Tiger hardware configuration")
                 focus_p = root.get("focuslock") if root.has("focuslock") else None
@@ -948,7 +1009,7 @@ class TigerController(stageModule.StageModule):
                 if timing_p is not None and timing_p.get("time_base", "") == "hardware_timing":
                     raise EncoderScanError("Use a camera time_base, not the free-running hardware_timing counter")
             hardwareModule.runHardwareTask(
-                self, message, lambda: self.updateEncoderParameters(message, settings))
+                self, message, lambda: self.updateParameters(message, settings, xy_velocity))
             return True
 
         elif message.isType("start camera"):
@@ -966,7 +1027,7 @@ class TigerController(stageModule.StageModule):
                 return True
 
         elif message.isType("stop film"):
-            if self.encoder_scan_supported:
+            if self.hasHalParameters():
                 message.addResponse(halMessage.HalMessageResponse(
                     source = self.module_name,
                     data = {"parameters" : self.encoder_parameters.copy()}))

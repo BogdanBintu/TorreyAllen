@@ -169,3 +169,23 @@ in `xy_hardware_move_ms` for the next FOV. It is not a second
 `restore_focus_z_ms` entry for the previous movie. The analyzer already
 counts both XY and XYZ move operations there. Compare the full FOV
 cycle and focus confirmation duration as well as the individual moves.
+
+## XY stage speed from HAL parameter files
+
+A HAL parameters file (preset) can set the Tiger XY speed in mm/s:
+
+```xml
+<tiger_controller validate="True">
+  <xy_stage validate="True">
+    <velocity type="float">2.0</velocity>
+  </xy_stage>
+</tiger_controller>
+```
+
+The speed is applied when the file is loaded or selected, before any later
+move. A file without `xy_stage.velocity` uses the hardware configuration's
+`devices.xy_stage.velocity`, so each preset fully sets the speed. Allowed
+values are 0.01 to 7.5 mm/s (or up to the configured speed, if higher); an
+invalid value is refused and the speed is not changed. It cannot change
+during a film. The value is saved with each movie's parameters and logged
+as `Tiger XY velocity set`.

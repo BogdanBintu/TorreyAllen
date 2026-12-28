@@ -288,6 +288,11 @@ class Camera(Handle):
                 frame = self.camera.get_pending_frame_or_null()
         except:
             print("Failed at most important step?")
+        # Snapshot the SDK metadata before the next poll can replace the buffer.
+        # This host clock measures receipt, not camera exposure.
+        self.received_at = time.monotonic() if frame is not None else None
+        self.frame_count = getattr(frame, "frame_count", None)
+        self.frame_time_ns = getattr(frame, "time_stamp_relative_ns_or_null", None)
         self.has_new_frame = frame is not None
         if frame is not None:
             self.raw_data = numpy.copy(frame.image_buffer)
@@ -345,7 +350,8 @@ class Camera(Handle):
 
     def setFrameRate(self, frame_rate = 30, verbose = False):
         self.stopCapture()
-        self.camera.exposure_time_us =int(1000000./frame_rate)+1
+        self.exposure_set_us = int(1000000./frame_rate) + 1
+        self.camera.exposure_time_us = self.exposure_set_us
         if verbose:
             print("uc480: Set frame rate to {0:.1f} FPS".format(frame_rate))
         self.startCapture()

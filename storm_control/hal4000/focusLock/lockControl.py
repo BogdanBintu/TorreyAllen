@@ -7,12 +7,60 @@ Hazen 04/17
 """
 
 import math
+import time
 
 from PyQt5 import QtCore
 import tifffile
 
 import storm_control.hal4000.halLib.halMessage as halMessage
 from storm_control.sc_library import acquisitionTiming
+
+
+class OffsetColumns:
+    """Extra numeric fields for a saved movie. No hardware queries."""
+    headers = ("main-ms", "ir-sample", "ir-new", "ir-frame", "ir-time-ns",
+               "ir-received-ms", "ir-age-ms", "ir-process-ms", "ir-exposure-us",
+               "scan-send-ms", "scan-ack-ms", "scan-vz-um-s", "target-offset")
+
+    def __init__(self):
+        self.origin = time.monotonic()
+        self.last_sample = None
+
+    def values(self, state, stage, mode, now):
+        def relative(t):
+            return None if t is None else (t - self.origin) * 1000.0
+
+        sample = state.get("ir_sample")
+        received = state.get("ir_received_at")
+        finished = state.get("ir_fit_finished")
+        fresh = None
+        if "ir_sample" in state:
+            sample_time = received if received is not None else state.get("sample_started_at")
+            fresh = int(sample is not None and sample != self.last_sample and
+                        sample_time is not None and self.origin <= sample_time <= now)
+            if sample is not None:
+                self.last_sample = sample
+
+        # Tiger motor Z increases during the scan. HAL displays the opposite sign.
+        scan = getattr(stage, "encoder_scan", None)
+        sent = getattr(scan, "scan_sent_at", None)
+        ack = speed = None
+        if sent is not None and self.origin <= sent <= now:
+            ack = scan.scan_ack_at
+            if ack is not None and ack > now:
+                ack = None
+            speed = -1000.0 * scan.settings.speed_mm_per_s
+        else:
+            sent = None
+        fields = (relative(now), sample, fresh, state.get("ir_frame"),
+                  state.get("ir_timestamp_ns"), relative(received),
+                  (now - received) * 1000.0 if received is not None else None,
+                  (finished - received) * 1000.0 if None not in (finished, received) else None,
+                  state.get("ir_exposure_us"), relative(sent), relative(ack), speed,
+                  getattr(mode, "lm_target", None))
+        return " ".join("nan" if value is None else
+                        ("{:.6f}".format(value) if isinstance(value, float) else str(value))
+                        for value in fields)
 
 
 class LockControl(QtCore.QObject):
@@ -209,6 +257,7 @@ class LockControl(QtCore.QObject):
 
     def handleNewFrame(self, frame):
         if self.offset_fp is not None:
+            now = time.monotonic()
             frame_number = frame.frame_number + 1
             pos_dict = self.lock_mode.getQPDState()
             if pos_dict is None:
@@ -218,22 +267,14 @@ class LockControl(QtCore.QObject):
             power = pos_dict["sum"]
             stage_z = self.z_stage_functionality.getCurrentPosition()
 
-            # In diagnostics mode, add a column for the current tiff image from the QPD.
+            # Preserve the original prefix, including the optional TIFF counter.
+            row = "{:d} {:.6f} {:.6f} {:.6f} {:d}".format(
+                frame_number, offset, power, stage_z, is_good)
             if self.tiff_counter is not None:
-                self.offset_fp.write("{0:d} {1:.6f} {2:.6f} {3:.6f} {4:0d} {5:0d}\n".format(frame_number,
-                                                                                            offset,
-                                                                                            power,
-                                                                                            stage_z,
-                                                                                            is_good,
-                                                                                            self.tiff_counter))
-
-            # Otherwise save as normal.
-            else:
-                self.offset_fp.write("{0:d} {1:.6f} {2:.6f} {3:.6f} {4:0d}\n".format(frame_number,
-                                                                                     offset,
-                                                                                     power,
-                                                                                     stage_z,
-                                                                                     is_good))
+                row += " {:d}".format(self.tiff_counter)
+            extra = self.offset_columns.values(pos_dict, self.z_stage_functionality,
+                                               self.lock_mode, now)
+            self.offset_fp.write(row + " " + extra + "\n")
         self.lock_mode.handleNewFrame(frame)
 
     def handleQPDUpdate(self, qpd_dict):
@@ -442,6 +483,8 @@ class LockControl(QtCore.QObject):
                 if self.tiff_fp is not None:
                     headers.append("tif-counter")
 
+                self.offset_columns = OffsetColumns()
+                headers.extend(self.offset_columns.headers)
                 self.offset_fp.write(" ".join(headers) + "\n")
 
             # Check for a waveform from a hardware timed lock mode that uses the DAQ.

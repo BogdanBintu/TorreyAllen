@@ -621,6 +621,68 @@ class MotorizedFocusLockTests(unittest.TestCase):
         self.assertEqual(self.mode.getLockTarget(), 0.3)
         self.assertTrue(self.mode.amLocked())
 
+    def loadXYPreset(self, velocity=None):
+        """Send 'new parameters' as HAL does when a parameters file is loaded."""
+        import os, tempfile
+        xy = ("" if velocity is None else
+              "<xy_stage><velocity type=\"float\">{}</velocity></xy_stage>".format(velocity))
+        text = ("<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><settings>"
+                "<tiger_controller><encoder_scan><enabled type=\"boolean\">False</enabled>"
+                "</encoder_scan>" + xy + "</tiger_controller></settings>")
+        with tempfile.TemporaryDirectory() as directory:
+            name = os.path.join(directory, "preset.xml")
+            with open(name, "w") as handle:
+                handle.write(text)
+            preset = parameters.parameters(name, recurse=True)
+        message = halMessage.HalMessage(m_type="new parameters", data={"parameters": preset})
+        self.fake.commands.clear()
+        self.controller.processEncoderMessage(message)
+        return message
+
+    def responseParameters(self, message, key):
+        return [r.getData()[key] for r in message.getResponses() if key in r.getData()]
+
+    def test_xy_velocity_is_a_hal_parameter(self):
+        sent = []
+        self.controller.sendMessage = sent.append
+        self.controller.processEncoderMessage(halMessage.HalMessage(m_type="configure1"))
+        initial = [m.getData()["parameters"] for m in sent if m.isType("initial parameters")]
+        self.assertEqual(initial[0].get("xy_stage.velocity"), 5.0)
+
+    def test_parameters_file_sets_xy_velocity(self):
+        message = self.loadXYPreset(2.0)
+        self.assertIn("S X=2.00 Y=2.00", self.fake.commands)
+        self.assertEqual(self.responseParameters(message, "old parameters")[0].get("xy_stage.velocity"), 5.0)
+        self.assertEqual(self.responseParameters(message, "new parameters")[0].get("xy_stage.velocity"), 2.0)
+        self.assertEqual(self.controller.stage_functionality.max_velocity, 2000.0)
+        self.assertEqual(self.controller.encoder_parameters.get("xy_stage.velocity"), 2.0)
+
+    def test_parameters_file_without_xy_velocity_restores_configured_speed(self):
+        self.loadXYPreset(2.0)
+        message = self.loadXYPreset(None)
+        self.assertIn("S X=5.00 Y=5.00", self.fake.commands)
+        self.assertEqual(self.responseParameters(message, "new parameters")[0].get("xy_stage.velocity"), 5.0)
+
+    def test_bad_xy_velocity_is_refused_without_changing_speed(self):
+        for bad in ("0.0", "100.0", "nan"):
+            with self.assertRaises(Exception):
+                self.loadXYPreset(bad)
+            self.assertFalse(any(c.startswith("S X=") for c in self.fake.commands), bad)
+        self.assertEqual(self.controller.stage_functionality.velocity, 5.0)
+
+    def test_xy_velocity_cannot_change_during_film(self):
+        self.controller.encoder_scan_for_film = True
+        with self.assertRaises(EncoderScanError):
+            self.loadXYPreset(2.0)
+        self.assertFalse(any(c.startswith("S X=") for c in self.fake.commands))
+
+    def test_xy_velocity_change_resolves_pending_return_first(self):
+        self.deferReturn()
+        self.loadXYPreset(3.0)
+        self.assertFalse(self.controller.encoder_focus_return_pending)
+        commands = self.fake.commands
+        self.assertLess(commands.index("M Z=-460.00"), commands.index("S X=3.00 Y=3.00"))
+
     def test_combined_return_warns_about_in_bounds_z_error(self):
         self.deferReturn()
         self.fake.z_move_error_units = 6.0

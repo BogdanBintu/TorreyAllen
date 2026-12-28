@@ -55,6 +55,8 @@ class TigerEncoderScan:
         self.positioning_speed_mm_per_s = None
         self.original_speed = None
         self.scan_started = False
+        self.scan_sent_at = None
+        self.scan_ack_at = None
         self.prepared_settings = None
 
     def command(self, command):
@@ -172,7 +174,11 @@ class TigerEncoderScan:
             raise
         # Mark before sending: even a missing acknowledgment can mean motion began.
         self.scan_started = True
+        # The serial handshake brackets the command, not the first exposure.
+        self.scan_ack_at = None
+        self.scan_sent_at = time.monotonic()
         self.command("2SCAN")
+        self.scan_ack_at = time.monotonic()
         acquisitionTiming.event("ASI encoder start acknowledged")
 
     @acquisitionTiming.timed("ASI encoder stop and idle wait")
