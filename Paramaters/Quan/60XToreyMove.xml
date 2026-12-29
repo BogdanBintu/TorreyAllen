@@ -3,7 +3,7 @@
 
 <tiger_controller validate="True">
   <xy_stage validate="True">
-    <velocity type="float">0.2</velocity>   <!-- mm/s -->
+    <velocity type="float">2.</velocity>   <!-- mm/s -->
   </xy_stage>
    
   </tiger_controller>
@@ -58,7 +58,7 @@
   </film>
 
   <illumination validate="True">
-    <default_power type="custom">0,0,0,0,1.00</default_power>
+    <default_power type="custom">0,0,0,0,0.05</default_power>
     <on_off_state type="custom">False,False,False,False,False</on_off_state>
     <power_buttons type="custom">[[['Max', 1.0], ['Low', 0.1]], [['Max', 1.0], ['Low', 0.1]], [['Max', 1.0], ['Low', 0.1]], [['Max', 1.0], ['Low', 0.1]], [['Max', 1.0], ['Low', 0.1]]]</power_buttons>
     <shutters type="string">750_647_561_405_shutter.xml</shutters>

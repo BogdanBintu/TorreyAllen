@@ -79,6 +79,10 @@ class Calibration:
 MAX_PROBE_ERROR = .30
 
 
+class CenterProbeDisagreement(ValueError):
+    """Two arms agree and the center triplet fails the same slope test."""
+
+
 def probe_error(curve, group):
     """Worst pairwise Z difference error, relative to the measured Z span."""
     return np.ptp(curve(group[:, 0]) - group[:, 1]) / np.ptp(group[:, 1])
@@ -167,9 +171,14 @@ def stationary_fit(probes, step, order, sign):
     agreed = [g for g, e in zip(anchors, errors) if e <= MAX_PROBE_ERROR]
     if len(agreed) < 3:
         scores = ", ".join("{} {:.0%}".format(k, e) for k, e in zip(labels, errors))
-        raise ValueError(("Shared fit failed. Only {}/5 sites agree within {:.0%} (need 3)."
-                          "\nMedian slope test {}").format(
-                              len(agreed), MAX_PROBE_ERROR, scores) + report)
+        spans = ", ".join("{} {:.0%}".format(k, probe_error(candidate, g[[0, 2]]))
+                          for k, g in zip(labels, anchors))
+        failure = ValueError
+        if len(agreed) == 2 and "C" in labels and errors[labels.index("C")] > MAX_PROBE_ERROR:
+            failure = CenterProbeDisagreement
+        raise failure(("Shared fit failed. Only {}/5 sites agree within {:.0%} (need 3)."
+                       "\nMedian slope test {}\nEndpoint errors {}").format(
+                           len(agreed), MAX_PROBE_ERROR, scores, spans) + report)
     # Refit without the high-leverage sites. Never let a discarded probe
     # extend the domain used for motion or enter subsequent scan updates.
     curve = fit_calibration(agreed, [], order, sign)

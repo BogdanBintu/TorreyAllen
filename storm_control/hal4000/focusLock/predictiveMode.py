@@ -142,6 +142,7 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
         r = self.cfg.initialization_radius_um
         self.cross = deque([(x-r, y), (x, y-r), (x+r, y), (x, y+r), (x, y)])
         self.seeds, self.probes, self.probe_noise = [], [], []
+        self.center_repeat = None
         self.move(*self.cross.popleft(), self.file_z, "lock")
 
     def move(self, x, y, z, phase):
@@ -181,6 +182,8 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
     def resetProbeFrames(self):
         self.probe_generation = self.stage.focus_sample_generation
         self.discard_remaining = self.cfg.probe_discard_frames
+        if self.phase.startswith("repeat_"):
+            self.discard_remaining = max(4, self.discard_remaining)
         self.probe_frame_at = time.monotonic()
         self.readings.clear()
         self.probe_positions = []
@@ -435,6 +438,8 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
                 raise ValueError("Z varied beyond tolerance during probe sampling")
         self.readings.append(offset)
         count = self.cfg.ir_frames if self.phase == "passive" else self.cfg.probe_frames
+        if self.phase.startswith("repeat_"):
+            count = max(15, count)
         if len(self.readings) < count:
             return
         z = stage.getCurrentPosition()
@@ -451,6 +456,9 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
 
         z = float(np.median(self.probe_positions))
         noise = float(np.median(np.abs(np.asarray(self.readings) - offset)))
+        if self.phase.startswith("repeat_"):
+            self.recordCenterRepeat(offset, z, noise)
+            return
         if self.phase == "reference":
             dz = self.cfg.initialization_z_step_um
             stage.feedbackTarget(z + dz)
@@ -468,17 +476,50 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
         elif self.cross:
             self.move(*self.cross.popleft(), center, "lock")
         else:
-            try:
-                self.model.initialize(self.seeds, self.probes)
-            except ValueError as error:
-                spread = ", ".join("{} {:.5f}".format(label, max(site))
-                                   for label, site in zip("LDRUC", self.probe_noise))
-                raise ValueError("{}\nMax IR MAD (um) {}\n{}".format(
-                    error, spread, self.calibrationRange())) from error
-            predicted = self.model.predict(*self.xy, self.lm_target, seed_only=True)
-            if predicted is None:
-                raise ValueError("Five-point fit lacks reliable support at this target")
-            self.move(*self.xy, predicted, "passive")
+            self.fitCross()
+
+    def fitCross(self):
+        try:
+            self.model.initialize(self.seeds, self.probes)
+        except ValueError as error:
+            if (isinstance(error, predictiveZ.CenterProbeDisagreement) and
+                    self.center_repeat is None and self.phase == "plus"):
+                # Still at the center's upper probe. Collect a whole new
+                # triplet in reverse order with only two additional moves.
+                self.center_repeat = []
+                self.phase = self.next_phase = "repeat_plus"
+                self.resetProbeFrames()
+                self.timer.start(max(1, int(1000 * self.cfg.ir_timeout_s)))
+                return
+            spread = ", ".join("{} {:.5f}".format(label, max(site))
+                               for label, site in zip("LDRUC", self.probe_noise))
+            repeat = "" if self.center_repeat is None else (
+                "\nCenter repeated once. Original -/lock/+ " + self.original_center)
+            raise ValueError("{}{}\nMax IR MAD (um) {}\n{}".format(
+                error, repeat, spread, self.calibrationRange())) from error
+        predicted = self.model.predict(*self.xy, self.lm_target, seed_only=True)
+        if predicted is None:
+            raise ValueError("Five-point fit lacks reliable support at this target")
+        self.move(*self.xy, predicted, "passive")
+
+    def recordCenterRepeat(self, offset, z, noise):
+        self.center_repeat.append((offset, z, noise))
+        x, y, center, _ = self.seeds[-1]
+        if self.phase == "repeat_plus":
+            self.move(x, y, center, "repeat_reference")
+        elif self.phase == "repeat_reference":
+            self.move(x, y, center - self.cfg.initialization_z_step_um, "repeat_minus")
+        else:
+            # Replace all three readings together. Never count the same XY
+            # twice, or mix the best readings from different attempts.
+            plus, reference, minus = self.center_repeat
+            self.original_center = "/".join("{:.5f}".format(o)
+                                             for o, _ in sorted(self.probes[-1], key=lambda r: r[1]))
+            triplet = (reference, minus, plus)
+            self.probes[-1] = [(o, zz) for o, zz, _ in triplet]
+            self.probe_noise[-1] = [mad for _, _, mad in triplet]
+            self.seeds[-1] = (x, y, reference[1], reference[0])
+            self.fitCross()
 
     def beginMovie(self, settings):
         self.rows, self.last_sample = [], None

@@ -13,7 +13,30 @@ from storm_control.test import test_tiger_bracketed_focus_lock as bracket
 from storm_control.test import test_tiger_motorized_focus_lock as motor
 
 
+# Measured IR offsets in ascending Z order. The three center readings
+# disagree with the half steps even though the full span agrees.
+ASYMMETRIC_CROSS = [
+    (-5.05921, -5.21495, -5.34449),
+    (-5.09826, -5.19216, -5.38793),
+    (-5.05888, -5.36353, -5.42765),
+    (-5.23138, -5.26618, -5.46292),
+    (-5.01287, -5.27749, -5.28916)]
+
+
 class ModelTests(unittest.TestCase):
+    def test_endpoint_agreement_cannot_override_bad_half_steps(self):
+        groups = [np.column_stack((o, [z-3., z, z+h-3.]))
+                  for o, z, h in zip(ASYMMETRIC_CROSS, [-151.6, -146.1, -153.6, -149.5, -152.2],
+                                     [5.9, 5.9, 6., 5.9, 5.9])]
+        with self.assertRaises(p.CenterProbeDisagreement) as exc:
+            p.stationary_fit(groups, 3., 3, -1)
+        self.assertIn("L 4%, D 19%, R 55%, U 39%, C 45%", str(exc.exception))
+        self.assertIn("Endpoint errors L 0%, D 2%, R 27%, U 19%, C 3%", str(exc.exception))
+        groups[0], groups[4] = groups[4], groups[0]
+        with self.assertRaises(ValueError) as exc:
+            p.stationary_fit(groups, 3., 3, -1)
+        self.assertNotIsInstance(exc.exception, p.CenterProbeDisagreement)
+
     @staticmethod
     def cross(scales, sign=-1):
         # Different lock heights, common offset and symmetric 3 um probes.
@@ -294,6 +317,69 @@ class PredictiveTests(unittest.TestCase):
         self.assertIn("inside active lock calibration", error)
         self.assertIsNotNone(self.control.predictiveGuard())
         self.assertIsNone(self.mode.ready)
+
+    def startCenterRepeat(self):
+        settings = self.view.getParameters().copy()
+        settings.setv("calibrated_z.calibration_points", "[[-1000,100000],[1000,-100000]]")
+        self.view.newParameters(settings)
+        self.request(z=46., target=-5.2563)
+        for _ in range(200):
+            self.app.processEvents()
+            if self.mode.phase == "repeat_plus":
+                break
+            self.assertFalse(self.request_tcp.hasError(), self.request_tcp.getErrorMessage())
+            if self.mode.phase == "lock":
+                self.sendReading(offset=-5.2563)
+            else:
+                row = ASYMMETRIC_CROSS[4-len(self.mode.cross)]
+                self.sendReading(offset=row[("minus", "reference", "plus").index(self.mode.phase)])
+        self.assertEqual(self.mode.phase, "repeat_plus")
+        self.assertFalse(self.mode.readings)
+        self.assertIsNone(self.mode.model.curve)
+        self.assertEqual(len(self.mode.seeds), 5)
+        self.assertEqual(sum(c.startswith("M X=") for c in self.fake.commands), 15)
+
+    def repeatCenter(self, row):
+        self.startCenterRepeat()
+        for phase, value in zip(("repeat_plus", "repeat_reference", "repeat_minus"), reversed(row)):
+            self.app.processEvents()
+            self.assertEqual(self.mode.phase, phase)
+            self.assertEqual(self.mode.discard_remaining, 4)
+            for _ in range(4):
+                self.sendReading(offset=8.)
+            self.assertFalse(self.mode.readings)
+            for _ in range(14):
+                self.sendReading(offset=value)
+            self.assertEqual(self.mode.phase, phase)
+            self.sendReading(offset=value)
+        self.assertNotIn("2SCAN", self.fake.commands)
+
+    def test_center_repeat_uses_one_fresh_triplet(self):
+        self.repeatCenter((-5.11630, -5.25630, -5.39630))
+        self.drive()
+        self.assertEqual(len(self.mode.model.seeds), 5)
+        self.assertAlmostEqual(self.mode.model.seeds[-1][3], -5.2563)
+        np.testing.assert_allclose(self.mode.probes[-1],
+                                   [[-5.2563, 46.], [-5.1163, 43.], [-5.3963, 49.]])
+        self.assertEqual(sum(c.startswith("M X=") for c in self.fake.commands), 18)
+
+    def test_persistent_disagreement_stops_after_one_center_repeat(self):
+        self.repeatCenter(ASYMMETRIC_CROSS[-1])
+        self.assertIn("Center repeated once. Original -/lock/+ -5.01287/-5.27749/-5.28916",
+                      self.request_tcp.getErrorMessage())
+        self.assertIn("Only 2/5", self.request_tcp.getErrorMessage())
+        self.assertIsNone(self.mode.model.curve)
+        self.assertIsNone(self.mode.ready)
+        self.assertEqual(self.msg.getRefCount(), 0)
+        self.assertEqual(sum(c.startswith("M X=") for c in self.fake.commands), 17)
+
+    def test_repeat_timeout_blocks_movie(self):
+        self.startCenterRepeat()
+        self.mode.timeout()
+        self.assertIn("Timed out during repeat_plus", self.request_tcp.getErrorMessage())
+        self.assertIsNone(self.mode.ready)
+        self.assertEqual(self.msg.getRefCount(), 0)
+        self.assertNotIn("2SCAN", self.fake.commands)
 
     def simulateReadbackChange(self, delta):
         self.app.processEvents()

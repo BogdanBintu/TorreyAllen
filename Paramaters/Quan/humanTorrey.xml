@@ -2,7 +2,7 @@
 <settings>
   <tiger_controller validate="True">
   <xy_stage validate="True">
-    <velocity type="float">0.4</velocity>   <!-- mm/s -->
+    <velocity type="float">0.3</velocity>   <!-- mm/s -->
   </xy_stage>
     <encoder_scan validate="True">
       <enabled type="boolean">True</enabled>
