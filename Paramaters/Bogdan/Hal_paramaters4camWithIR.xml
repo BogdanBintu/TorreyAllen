@@ -613,6 +613,8 @@
                         <initialization_radius_um type="float">300.0</initialization_radius_um>
                         <initialization_z_step_um type="float">3.0</initialization_z_step_um>
                         <calibration_history_size type="int">100</calibration_history_size>
+                        <probe_discard_frames type="int">2</probe_discard_frames>
+                        <probe_frames type="int">5</probe_frames>
                         <calibration_fit_order type="int">3</calibration_fit_order>
                         <calibration_update_interval type="int">1</calibration_update_interval>
                         <calibration_min_frames type="int">10</calibration_min_frames>

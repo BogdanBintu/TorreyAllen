@@ -30,14 +30,19 @@ class Settings:
     warning_threshold_um: float = 3.
     warning_cooldown_fovs: int = 20
     surface_max_extrapolation_um: float = 8.
+    probe_discard_frames: int = 2
+    probe_frames: int = 5
 
     def __post_init__(self):
         for key, value in vars(self).items():
+            if key == "probe_discard_frames" and value == 0:
+                continue
             if not math.isfinite(value) or value <= 0:
                 raise ValueError("Predictive Z requires positive finite " + key)
         if (self.surface_fit_order not in (1, 2) or self.calibration_fit_order not in (1, 2, 3)
                 or self.calibration_trim_fraction >= .4 or self.calibration_min_r2 >= 1
-                or self.calibration_min_frames < 6 or self.warning_same_sign > self.warning_window
+                or self.calibration_min_frames < 6 or self.probe_frames < 3
+                or self.warning_same_sign > self.warning_window
                 or not 5 <= self.surface_min_neighbors <= self.surface_history_size
                 or self.initialization_radius_um > self.surface_radius_um):
             raise ValueError("Inconsistent Predictive Z settings")

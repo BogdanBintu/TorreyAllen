@@ -240,6 +240,48 @@ class PredictiveTests(unittest.TestCase):
         self.assertAlmostEqual(self.mode.ready[2], 3.5, places=3)
         self.assertEqual(sum(c.startswith("M X=") for c in self.fake.commands), 16)
 
+    def test_probe_drains_frames_and_remeasures_lock_at_fixed_z(self):
+        self.request(z=46.)
+        self.app.processEvents()
+        self.sendReading(has_frame=False)
+        self.sendReading(timestamp=self.mode.probe_frame_at - .01)
+        self.assertEqual(self.mode.discard_remaining, 2)
+        for _ in range(2):
+            self.sendReading(offset=4.)
+        self.assertEqual(self.mode.lock_frames, 0)
+        for _ in range(5):
+            self.sendReading(offset=0.)
+        self.assertEqual(self.mode.phase, "reference")
+        self.assertFalse(self.mode.seeds)
+        for phase, value in [("reference", .005), ("minus", -.295), ("plus", .305)]:
+            self.app.processEvents()
+            self.assertEqual(self.mode.phase, phase)
+            for _ in range(2):
+                self.sendReading(offset=5.)
+            self.assertFalse(self.mode.readings)
+            for _ in range(4):
+                self.sendReading(offset=value)
+            self.assertEqual(self.mode.phase, phase)
+            self.sendReading(offset=-4.)
+        np.testing.assert_allclose(self.mode.probes[0],
+                                   [[.005, 46.], [-.295, 43.], [.305, 49.]])
+        self.assertEqual(self.mode.seeds[0][3], .005)
+        self.drive()
+        self.assertEqual(sum(c.startswith("M X=") for c in self.fake.commands), 16)
+
+    def test_unstable_reference_cannot_advance(self):
+        self.request(z=46.)
+        self.app.processEvents()
+        for _ in range(7):
+            self.sendReading()
+        self.assertEqual(self.mode.phase, "reference")
+        self.stage.z_position += .7
+        for _ in range(3):
+            self.sendReading()
+        self.assertIn("stationary probe tolerance", self.request_tcp.getErrorMessage())
+        self.assertFalse(self.mode.seeds)
+        self.assertIsNotNone(self.control.predictiveGuard())
+
     def test_inconsistent_cross_stops_with_probe_details(self):
         self.simulateCross([.1, .25, 1, 3, 9])
         error = self.request_tcp.getErrorMessage()
@@ -248,6 +290,8 @@ class PredictiveTests(unittest.TestCase):
         self.assertIn("cross 5/5, plus", error)
         self.assertIn("Z 6.500", error)
         self.assertIn("span 6.00", error)
+        self.assertIn("Max IR MAD", error)
+        self.assertIn("inside active lock calibration", error)
         self.assertIsNotNone(self.control.predictiveGuard())
         self.assertIsNone(self.mode.ready)
 
@@ -331,6 +375,8 @@ class PredictiveTests(unittest.TestCase):
         self.request()
         self.app.processEvents()
         self.assertEqual(self.mode.timer.interval(), 12500)
+        for _ in range(self.mode.cfg.probe_discard_frames):
+            self.sendReading()
         self.sendReading(has_frame=False)
         self.sendReading(paired=False)
         self.sendReading(good=False)
@@ -346,6 +392,8 @@ class PredictiveTests(unittest.TestCase):
     def test_timeout_retains_last_window_after_signal_loss(self):
         self.request(z=46.)
         self.app.processEvents()
+        for _ in range(self.mode.cfg.probe_discard_frames):
+            self.sendReading()
         for offset in [-.05, .01, .04]:
             self.sendReading(offset=offset)
         self.sendReading(good=False)

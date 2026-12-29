@@ -31,6 +31,10 @@ The fit uses robust regression, tries lower degrees if necessary, checks the der
 
 ### If the five-point fit fails
 
+During initialization, the IR camera may still return frames exposed during a move. Predictive Z discards the first two fresh frames after arrival and after each active correction. Once the lock passes, it holds Z and takes an independent reference. At the reference and each probe end it discards two fresh frames and collects five usable readings. It uses the median offset and median Z readback at each level. This adds IR sampling time only during initialization. The number of stage moves for the cross, ordinary pre-scan sampling and the scan triggers are unchanged.
+
+On fit failure, the message includes the maximum median absolute deviation (MAD) of the three IR sampling windows at each site. This reports short-term scatter in offset units. A small MAD does not rule out systematic shifts between levels. The message also compares the target with the active bracketed-lock calibration after smoothing. If it is outside, check the loaded calibration file, the spot selection and the covered offset interval before relying on the initial lock. The shared fit uses the new stationary readings separately.
+
 The last positive probe at the center triggers the fit across all five sites. The text `cross 5/5, plus` identifies when the fit ran. It does not identify an outlier. HAL requires at least three sites with the expected offset direction and a maximum pairwise Z difference error of at most 30% of each site's measured Z span. With ±3 µm probes, a 6 µm span gives a 1.8 µm error limit.
 
 If the pooled fit fails, HAL computes the median of the signed endpoint slopes ΔZ/Δoffset and tests all three readings at each site against that common response. If at least three sites agree, HAL refits the shared curve using their probe triplets. If that refit fails, the validated median response supplies a temporary shared linear calibration over the agreeing sites' measured offset range. Later accepted encoder scans still update the shared nonlinear model. The surface fit keeps the original five settled lock observations separately. This retry adds no moves or exposures.
@@ -52,7 +56,9 @@ These settings live under `focuslock.configuration.parameters.predictive_z` in t
 | initialization_z_step_um | 3 | Probe displacement on each side of the settled Z during five-point calibration |
 | surface_max_extrapolation_um | 8 | Allowed distance above or below the range of nearby Z values corrected to the requested offset. A prediction outside this margin triggers another cross. Set to 3 to restore the original default margin |
 | initialization_timeout_s | 20 | Maximum seconds to acquire bracketed lock at each cross site after arrival. A successful lock advances immediately. Readback retries share this deadline |
-| ir_frames | 3 | Fresh readings per passive measurement or probe |
+| probe_discard_frames | 2 | Initial fresh frames to discard during cross sampling, including after each move. Zero disables discarding |
+| probe_frames | 5 | Usable IR readings per stationary level in the cross. Minimum 3 |
+| ir_frames | 3 | Fresh readings per ordinary passive pre-scan measurement |
 | ir_timeout_s | 2 | Time per measurement attempt and maximum age of the prepared field before film request |
 | calibration_history_size | 100 | Maximum number of scan trajectories retained |
 | calibration_fit_order | 3 | Highest allowed degree of the monotone polynomial |

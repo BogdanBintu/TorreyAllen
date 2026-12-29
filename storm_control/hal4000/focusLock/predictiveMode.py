@@ -141,7 +141,7 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
         x, y = self.xy
         r = self.cfg.initialization_radius_um
         self.cross = deque([(x-r, y), (x, y-r), (x+r, y), (x, y+r), (x, y)])
-        self.seeds, self.probes = [], []
+        self.seeds, self.probes, self.probe_noise = [], [], []
         self.move(*self.cross.popleft(), self.file_z, "lock")
 
     def move(self, x, y, z, phase):
@@ -169,12 +169,43 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
         self.retried = False
         self.last_reading = time.monotonic()
         self.generation = self.stage.focus_context_generation
+        if self.phase != "passive":
+            self.resetProbeFrames()
         if self.phase == "lock":
             self.lock_frames = self.lock_usable = 0
             self.last_lock_window = None
             self.last_retry_delta = None
         seconds = self.cfg.initialization_timeout_s if self.phase == "lock" else self.cfg.ir_timeout_s
         self.timer.start(max(1, int(1000 * seconds)))
+
+    def resetProbeFrames(self):
+        self.probe_generation = self.stage.focus_sample_generation
+        self.discard_remaining = self.cfg.probe_discard_frames
+        self.probe_frame_at = time.monotonic()
+        self.readings.clear()
+        self.probe_positions = []
+
+    def probeFrameReady(self, state):
+        # The camera poll time is not the exposure time. Like Calibrate,
+        # drain queued exposures only after the verified motion completes.
+        if self.probe_generation != self.stage.focus_sample_generation:
+            self.resetProbeFrames()
+        timestamp = state.get("sample_started_at", -math.inf)
+        if (not state.get("has_new_frame") or not math.isfinite(timestamp)
+                or timestamp <= self.probe_frame_at or self.stage.focusIsSuspended()
+                or not self.stage.focusSampleIsFresh(timestamp)):
+            return False
+        self.probe_frame_at = timestamp
+        if self.discard_remaining:
+            self.discard_remaining -= 1
+            return False
+        return True
+
+    def calibrationRange(self):
+        offsets = self.calibration[0]
+        status = ("inside" if offsets[0] <= self.lm_target <= offsets[-1] else "OUTSIDE")
+        return "Target {:.5f} {} active lock calibration [{:.5f}, {:.5f}] um.".format(
+            self.lm_target, status, offsets[0], offsets[-1])
 
     def siteDescription(self):
         phase = self.next_phase
@@ -252,6 +283,7 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
                 lines.append("Last window did not pass and produced no correction.")
         if self.last_retry_delta is not None:
             lines.append("Last Z readback change {:+.3f} um.".format(self.last_retry_delta))
+        lines.append(self.calibrationRange())
         return "\n".join(lines)
 
     def timeout(self):
@@ -307,6 +339,8 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
     def readPosition(self, state):
         stage = self.stage
         self.checkSite()
+        if self.phase != "passive" and not self.probeFrameReady(state):
+            return
         if self.phase == "lock":
             correction = stage.last_focus_correction
             if (not stage.focus_move_pending and correction is not None and
@@ -322,14 +356,12 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
                     self.lock_usable += 1
             if not super().isGoodLock():
                 return
-            offset = float(np.median([sample[1] for sample in self.samples]))
-            z = stage.getCurrentPosition()
-            dz = self.cfg.initialization_z_step_um
-            stage.feedbackTarget(z + dz)
-            stage.feedbackTarget(z - dz)
-            self.seeds.append((*self.site, z, offset))
-            self.probes.append([(offset, z)])
-            self.move(*self.site, z - dz, "minus")
+            # Keep Z stationary. The readings that caused the lock to pass
+            # must not double as the middle calibration measurement.
+            self.phase = self.next_phase = "reference"
+            self.settled_z = stage.getCurrentPosition()
+            self.resetProbeFrames()
+            self.timer.start(max(1, int(1000 * self.cfg.ir_timeout_s)))
             return
 
         timestamp = state.get("sample_started_at", -math.inf)
@@ -340,8 +372,16 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
                 offset is None or not self.hasGoodSignal(dict(state, offset=offset))):
             return
         self.last_reading = timestamp
+        if self.phase != "passive":
+            z = stage.getCurrentPosition()
+            if abs(z - self.settled_z) > stage.focus_move_tolerance + 1.e-9:
+                raise ValueError("Z left the stationary probe tolerance")
+            self.probe_positions.append(z)
+            if max(self.probe_positions) - min(self.probe_positions) > stage.focus_move_tolerance + 1.e-9:
+                raise ValueError("Z varied beyond tolerance during probe sampling")
         self.readings.append(offset)
-        if len(self.readings) < self.cfg.ir_frames:
+        count = self.cfg.ir_frames if self.phase == "passive" else self.cfg.probe_frames
+        if len(self.readings) < count:
             return
         z = stage.getCurrentPosition()
         offset = float(np.median(self.readings))
@@ -355,6 +395,18 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
             self.finish()
             return
 
+        z = float(np.median(self.probe_positions))
+        noise = float(np.median(np.abs(np.asarray(self.readings) - offset)))
+        if self.phase == "reference":
+            dz = self.cfg.initialization_z_step_um
+            stage.feedbackTarget(z + dz)
+            stage.feedbackTarget(z - dz)
+            self.seeds.append((*self.site, z, offset))
+            self.probes.append([(offset, z)])
+            self.probe_noise.append([noise])
+            self.move(*self.site, z - dz, "minus")
+            return
+        self.probe_noise[-1].append(noise)
         self.probes[-1].append((offset, z))
         center = self.seeds[-1][2]
         if self.phase == "minus":
@@ -362,7 +414,13 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
         elif self.cross:
             self.move(*self.cross.popleft(), center, "lock")
         else:
-            self.model.initialize(self.seeds, self.probes)
+            try:
+                self.model.initialize(self.seeds, self.probes)
+            except ValueError as error:
+                spread = ", ".join("{} {:.5f}".format(label, max(site))
+                                   for label, site in zip("LDRUC", self.probe_noise))
+                raise ValueError("{}\nMax IR MAD (um) {}\n{}".format(
+                    error, spread, self.calibrationRange())) from error
             predicted = self.model.predict(*self.xy, self.lm_target, seed_only=True)
             if predicted is None:
                 raise ValueError("Five-point fit lacks reliable support at this target")
