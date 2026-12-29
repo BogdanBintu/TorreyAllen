@@ -68,8 +68,17 @@ class PositionItem(steveItems.SteveItem):
                               "um")
         self.setLocation(a_point)
 
-    def saveItem(self, directory, name_no_extension):
+    def getFileText(self):
+        # Keep the fourth offset decimal on re-export, even though the
+        # positions list displays only three decimals.
+        if self.focus_offset is not None:
+            offset = "{:.4f}".format(self.focus_offset)
+            if not offset.endswith("0"):
+                return self.text.rsplit(",", 1)[0] + "," + offset
         return self.text
+
+    def saveItem(self, directory, name_no_extension):
+        return self.getFileText()
         
     def setLocation(self, a_point):
         self.a_point = a_point
@@ -349,7 +358,7 @@ class Positions(QtWidgets.QListView):
         include_z = include_offset or any(item.z_um is not None for item in items)
         with open(filename, "w") as fp:
             for item in items:
-                text = item.getText()
+                text = item.getFileText()
                 # Keep a rectangular file if old cursor positions are mixed
                 # with current-stage recordings. A nan Z leaves Z unchanged
                 # when this row is later used by Dave; a nan offset marks a

@@ -214,15 +214,13 @@ class Window(QtWidgets.QMainWindow):
 
     def finishMaskSession(self, masks, preview):
         self.im_msk = masks
-        number_of_sets = 1
+        number_of_sets, focus = 1, None
         if masks:
-            number_of_sets, accepted = QtWidgets.QInputDialog.getInt(
-                self, "Split positions",
-                "Number of sets (1 = normal, separate file per mask):",
-                1, 1, 2147483647, 1)
-            if not accepted:
+            options = maskEditor.get_export_options(self, self.parameters)
+            if options is None:
                 self.statusBar().showMessage("Make Mask: position export canceled.", 10000)
                 return
+            number_of_sets, focus = options
         overlap = 0.95
         routes = []
         for index, mask in enumerate(masks, start=1):
@@ -252,22 +250,32 @@ class Window(QtWidgets.QMainWindow):
             print("Make Mask: split {} ordered positions into {} consecutive sets."
                   .format(total, len(routes)), flush=True)
         directory = self.snapshot_directory
-        if any(len(route) for route in routes):
-            os.makedirs(directory, exist_ok=True)
-        count = 0
+        # Check every prediction and output path before overwriting any file.
+        exports = []
         for index, route in enumerate(routes, start=1):
             if not len(route):
                 continue
             filename = os.path.join(directory, "pos_{}.txt".format(index))
+            rows = route if focus is None else focus.extend(route, filename)
+            exports.append((index, filename, rows))
+        if exports:
+            os.makedirs(directory, exist_ok=True)
+        count = 0
+        for index, filename, route in exports:
             t0 = time.perf_counter()
+            fmt = "{:.2f},{:.2f}\n" if focus is None else "{:.2f},{:.2f},{:.1f},{:.4f}\n"
             with open(filename, "w") as handle:
-                for x, y in route:
-                    handle.write("{:.2f},{:.2f}\n".format(x, y))
+                handle.writelines(fmt.format(*row) for row in route)
             print("Make Mask {}: saved {} ({:.2f} s); updating Steve..."
                   .format(index, filename, time.perf_counter() - t0), flush=True)
             t0 = time.perf_counter()
-            self.positions.addPositions(
-                (coord.Point(float(x), float(y), "um"), None) for x, y in route)
+            if focus is None:
+                self.positions.addPositions(
+                    (coord.Point(float(x), float(y), "um"), None) for x, y in route)
+            else:
+                self.positions.addPositions(
+                    (coord.Point(float(x), float(y), "um"), float(z), float(offset))
+                    for x, y, z, offset in route)
             count += len(route)
             print("Make Mask {}: added {} positions in {:.2f} s."
                   .format(index, len(route), time.perf_counter() - t0), flush=True)

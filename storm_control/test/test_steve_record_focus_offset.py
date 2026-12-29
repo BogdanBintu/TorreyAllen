@@ -70,6 +70,7 @@ class StevePositionFocusOffsetTests(unittest.TestCase):
         self.assertEqual(self.texts(), ["1.00,2.00,3.00,-0.457"])
         item = next(self.store.itemIterator(item_type=positions.PositionItem))
         self.assertAlmostEqual(item.focus_offset, -0.4567)
+        self.assertEqual(item.saveItem(None, None), "1.00,2.00,3.00,-0.4567")
         self.assertEqual(item.z_um, 3.0)
 
     def test_missing_or_bad_offset_records_nothing(self):

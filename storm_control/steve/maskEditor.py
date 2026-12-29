@@ -3,6 +3,8 @@
 import numpy as np
 from PyQt5 import QtCore, QtWidgets
 
+from storm_control.steve.maskFocus import MaskFocus
+
 
 def collect_masks(viewer, base_layer, shapes_type, labels_type):
     """Rasterize shapes in the preview's coordinates, including layer transforms."""
@@ -36,6 +38,69 @@ def collect_masks(viewer, base_layer, shapes_type, labels_type):
         if mask.any():
             masks.append(mask)
     return masks
+
+
+def get_export_options(parent, parameters):
+    """Ask once for split and calibration settings. Keep edits for this session."""
+    dialog = QtWidgets.QDialog(parent)
+    dialog.setWindowTitle("Export mask positions")
+    form = QtWidgets.QFormLayout(dialog)
+    sets = QtWidgets.QSpinBox()
+    sets.setRange(1, 2147483647)
+    form.addRow("Number of sets (1 = one file per mask)", sets)
+
+    path = QtWidgets.QLineEdit(parameters.get("mask_calibration_file", "") or "")
+    path.setClearButtonEnabled(True)
+    path.setPlaceholderText("Leave blank for X,Y only")
+    path.setMinimumWidth(270)
+    browse = QtWidgets.QPushButton("Browse...")
+    browse.setAutoDefault(False)
+
+    def choose_file():
+        filename, _ = QtWidgets.QFileDialog.getOpenFileName(
+            dialog, "Select X,Y,Z,offset calibration", path.text(),
+            "Position files (*.txt *.csv);;All files (*)")
+        if filename:
+            path.setText(filename)
+
+    browse.clicked.connect(choose_file)
+    row = QtWidgets.QHBoxLayout()
+    row.addWidget(path)
+    row.addWidget(browse)
+    form.addRow("Calibration file", row)
+    offset = QtWidgets.QLineEdit(str(parameters.get("mask_global_offset", -0.6)))
+    form.addRow("Global offset (added to fitted offset)", offset)
+    summary = QtWidgets.QLabel()
+    form.addRow(summary)
+
+    def update_preview(text):
+        enabled = bool(text.strip())
+        offset.setEnabled(enabled)
+        columns = "X,Y,Z,offset" if enabled else "X,Y"
+        summary.setText("Save {} in pos_1.txt, pos_2.txt, ...".format(columns))
+
+    path.textChanged.connect(update_preview)
+    update_preview(path.text())
+    buttons = QtWidgets.QDialogButtonBox(
+        QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    form.addRow(buttons)
+    try:
+        while dialog.exec_() == QtWidgets.QDialog.Accepted:
+            filename = path.text().strip()
+            try:
+                focus = MaskFocus(filename, offset.text()) if filename else None
+            except (OSError, ValueError, RuntimeError, np.linalg.LinAlgError) as error:
+                QtWidgets.QMessageBox.warning(parent, "Invalid mask calibration", str(error))
+                continue
+            parameters.set("mask_calibration_file", filename)
+            if focus is not None:
+                parameters.set("mask_global_offset", focus.global_offset)
+            return sets.value(), focus
+        return None
+    finally:
+        dialog.deleteLater()
 
 
 class MaskEditor(QtCore.QObject):

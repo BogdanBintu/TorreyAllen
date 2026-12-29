@@ -17,4 +17,9 @@
   <step_size type="float">5</step_size>
 <mask_downsample type="int">3</mask_downsample>
 <mask_flat_field type="boolean">True</mask_flat_field>
+
+  <!-- Make Mask: leave blank for XY, or enter a headerless X,Y,Z,offset
+       calibration file such as D:\pos_calibration.txt to write four columns. -->
+  <mask_calibration_file type="string">C:\TorreyAllen\Paramaters\pos_calibration.txt</mask_calibration_file>
+  <mask_global_offset type="float">-0.6</mask_global_offset>
 </settings>

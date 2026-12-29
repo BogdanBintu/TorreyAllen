@@ -16,4 +16,9 @@
   <pen_width type="int">20</pen_width>
   <step_size type="float">5</step_size>
 
+
+  <!-- Make Mask: leave blank for XY, or enter a headerless X,Y,Z,offset
+       calibration file such as D:\pos_testV3.txt to write four columns. -->
+  <mask_calibration_file type="string"></mask_calibration_file>
+  <mask_global_offset type="float">-0.6</mask_global_offset>
 </settings>
