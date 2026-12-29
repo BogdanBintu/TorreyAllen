@@ -406,6 +406,79 @@ class PredictiveTests(unittest.TestCase):
         self.assertIsNone(self.mode.ready)
         self.assertFalse(self.jobs)
 
+    def test_stationary_confirmation_v11_near_target(self):
+        from pathlib import Path
+        v11 = Path(__file__).resolve().parents[2] / "bats" / "focus_calibrationV11.csv"
+        settings = self.view.getParameters().copy()
+        settings.setv("calibrated_z.calibration_points", str(v11))
+        settings.setv("calibrated_z.moving_average_window", 50)
+        settings.setv("calibrated_z.tolerance_um", .75)
+        self.view.newParameters(settings)
+        self.request(z=46., target=-3.64790)
+        self.app.processEvents()
+        # Illustrative response and synthetic side readings. The screenshot
+        # provides the median and MAD, not the actual frames or response.
+        self.mode.learned_response = .4
+        offsets, z = self.mode.calibration
+        center = np.interp(-3.65589, offsets, z)
+        readings = np.interp(center + np.array([-.149, 0., .149]), z[::-1], offsets[::-1])
+        for _ in range(getattr(self.mode, "discard_remaining", 0)):
+            self.sendReading()
+        for i in range(14):
+            self.sendReading(offset=readings[i % 3])
+        report = self.mode.lockTimeoutMessage()
+        self.assertIn("Z error +0.095 um, noise 0.149 um", report)
+        self.assertIn("Short score 0.393 um. Limit 0.300 um", report)
+        self.assertIn("0.400 learned", report)
+        self.assertIn("Stationary frames 14/15", report)
+        self.assertEqual(self.mode.phase, "lock")
+        for i in range(14, 16):
+            self.sendReading(offset=readings[i % 3])
+            self.assertEqual(self.mode.phase, "lock")
+        self.sendReading(offset=readings[1])
+        self.assertNotEqual(self.mode.phase, "lock")
+        self.assertFalse(self.jobs)
+        self.assertFalse(self.request_tcp.hasError())
+        self.assertNotIn("2SCAN", self.fake.commands)
+
+    def test_stationary_confirmation_rejects_wide_scatter_and_bad_centers(self):
+        self.request(z=46.)
+        self.app.processEvents()
+        for _ in range(getattr(self.mode, "discard_remaining", 0)):
+            self.sendReading()
+        for offset in [-.04, .001, .04] * 10:
+            self.sendReading(offset=offset)
+        self.assertEqual(self.mode.phase, "lock")
+        self.assertIn("Stationary frames in range 5/15", self.mode.lockTimeoutMessage())
+        for offset in [-.01, .012, .034] * 10:
+            self.sendReading(offset=offset)
+        self.assertFalse(self.mode.confirm_frames)
+        self.assertFalse(self.jobs)
+        self.mode.timeout()
+        self.assertTrue(self.request_tcp.hasError())
+        self.assertIn("direction uncertain", self.request_tcp.getErrorMessage())
+        self.assertIsNone(self.mode.ready)
+        self.assertNotIn("2SCAN", self.fake.commands)
+
+    def test_stationary_confirmation_resets_on_lost_signal_and_motion(self):
+        self.request(z=46.)
+        self.app.processEvents()
+        for _ in range(getattr(self.mode, "discard_remaining", 0)):
+            self.sendReading()
+        for offset in [-.007, 0., .007] * 4:
+            self.sendReading(offset=offset)
+        self.assertEqual(len(self.mode.confirm_frames), 12)
+        self.sendReading(good=False)
+        self.assertFalse(self.mode.confirm_frames)
+        for offset in [-.007, 0., .007] * 4:
+            self.sendReading(offset=offset)
+        self.assertEqual(len(self.mode.confirm_frames), 12)
+        self.stage.z_position += .1
+        self.sendReading(offset=.007)
+        self.assertFalse(self.mode.confirm_frames)
+        self.assertEqual(self.mode.phase, "lock")
+        self.assertFalse(self.jobs)
+
     def test_large_z_change_stops_without_correction(self):
         self.request()
         self.simulateReadbackChange(.6)

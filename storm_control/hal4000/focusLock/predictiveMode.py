@@ -7,7 +7,7 @@ import time
 import numpy as np
 from PyQt5 import QtCore
 
-from storm_control.hal4000.focusLock import lockModes, predictiveZ
+from storm_control.hal4000.focusLock import focusCalibration, lockModes, predictiveZ
 from storm_control.sc_library import parameters as params
 
 
@@ -252,9 +252,62 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
         # The existing site deadline still applies. The bracketed lock
         # requires new IR samples acquired after Tiger invalidated the old set.
 
+    def clearSamples(self):
+        super().clearSamples()
+        self.confirm_frames = deque()
+
+    def confirmAtRest(self, limit):
+        # The parent has already checked frame freshness, signal, Z and
+        # generation. Extend its short window with each IR exposure only once.
+        width = max(3, self.samples.maxlen)
+        count = 5 * width
+        for timestamp, offset in self.samples:
+            if not self.confirm_frames or timestamp > self.confirm_frames[-1][0]:
+                self.confirm_frames.append((timestamp, offset))
+        newest = self.confirm_frames[-1][0]
+        while (len(self.confirm_frames) > count or
+               newest - self.confirm_frames[0][0] > self.sample_timeout_s):
+            self.confirm_frames.popleft()
+        if len(self.confirm_frames) < count:
+            return False, "Stationary frames {}/{}.".format(len(self.confirm_frames), count)
+
+        offsets = np.asarray([o for _, o in self.confirm_frames])
+        errors = (focusCalibration.interpolateZ(self.calibration, offsets) -
+                  focusCalibration.interpolateZ(self.calibration, self.lm_target))
+        blocks = np.median(errors.reshape(5, width), axis=1)
+        center = np.median(blocks)
+        score = abs(center) + 2. * np.median(abs(blocks - center))
+        inside = np.count_nonzero(abs(errors) <= limit)
+        worst = np.max(abs(blocks))
+        passed = (inside >= 4 * width and worst <= limit and score <= limit)
+        return passed, ("Stationary frames in range {}/{}, worst block {:.3f},"
+                        " block score {:.3f} um.".format(inside, count, worst, score))
+
     def chooseCorrection(self, sample, stage):
-        # Keep only the last complete window for a possible timeout message.
         correction, accepted = super().chooseCorrection(sample, stage)
+        response = self.local_response or self.learned_response or 1.0
+        source = "local" if self.local_response else ("learned" if self.learned_response else "default")
+        tolerance = max(self.tolerance_um, stage.focus_minimum_step)
+        limit = tolerance * response
+        score = abs(sample.error) + 2. * sample.noise
+        detail = ""
+        # Only reconsider a noise-limited decision at fixed Z. A live
+        # bracket, a requested move or an out-of-range center takes priority.
+        if (self.phase == "lock" and sample.z is not None and not correction and
+                self.bracket is None and abs(sample.error) <= limit):
+            confirmed, detail = self.confirmAtRest(limit)
+            accepted = accepted or confirmed
+        else:
+            self.confirm_frames.clear()
+            if self.bracket is not None:
+                detail = "Bracket active."
+            elif self.stalled_sample is not None:
+                detail = "Correction stalled."
+            elif not sample.hasReliableSign():
+                detail = "Error direction uncertain."
+        self.last_lock_test = ("Short score {:.3f} um. Limit {:.3f} um"
+                               " ({:.3f} um x {:.3f} {}). {}".format(
+                                   score, limit, tolerance, response, source, detail))
         self.last_lock_window = (sample, float(np.median([o for _, o in self.samples])),
                                  correction, accepted)
         return correction, accepted
@@ -273,6 +326,7 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
                 offset, sample.z, age))
             lines.append("Calibrated Z error {:+.3f} um, noise {:.3f} um.".format(
                 sample.error, sample.noise))
+            lines.append(self.last_lock_test)
             if self.stage.focus_move_pending:
                 lines.append("Z correction pending.")
             elif accepted:
