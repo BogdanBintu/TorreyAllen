@@ -80,6 +80,23 @@ class ModelTests(unittest.TestCase):
             model.surface.append((i*50, 0., 10., 0.))
         self.assertIsNone(model.predict(10, 10, .1))
 
+    def test_surface_margin_is_independent_of_probe_step(self):
+        # Plane Z = X / 20. The observed range is [-2, 2] um.
+        for step in (2., 10.):
+            for margin in (3., 8.):
+                cfg = p.Settings(initialization_z_step_um=step,
+                                 surface_max_extrapolation_um=margin)
+                model = p.Predictor(cfg, -1)
+                model.curve = p.Calibration(0., 1., np.array([0., -10.]))
+                for x in (-40, -20, 0, 20, 40):
+                    for y in (-50, 50):
+                        model.surface.append((x, y, x / 20., 0.))
+                for side in (-1, 1):
+                    inside = side * (2. + margin - .01)
+                    outside = side * (2. + margin + .01)
+                    self.assertAlmostEqual(model.predict(20*inside, 0., 0.), inside)
+                    self.assertIsNone(model.predict(20*outside, 0., 0.))
+
     def test_bad_scans(self):
         rows = [(1000000000000000+i*33000000, -7.+i*.04) for i in range(30)]
         self.assertIsNotNone(p.scan_group(rows, -20., 1., p.Settings(), -1))
@@ -181,6 +198,17 @@ class PredictiveTests(unittest.TestCase):
         self.assertEqual(self.jobs, [])
         self.assertFalse(self.controller.encoder_focus_return_pending)
 
+    def test_extrapolation_setting_does_not_change_probe_moves(self):
+        self.assertEqual(self.mode.cfg.surface_max_extrapolation_um, 8.)
+        settings = self.view.getParameters().copy()
+        settings.setv("predictive_z.surface_max_extrapolation_um", 5.)
+        self.view.newParameters(settings)
+        self.assertEqual(self.mode.cfg.surface_max_extrapolation_um, 5.)
+        self.request()
+        self.drive()
+        for group in self.mode.model.anchors:
+            np.testing.assert_allclose(group[:, 1] - group[1, 1], [-3., 0., 3.])
+
     def test_moved_xy_or_range_violation(self):
         self.request()
         self.drive()
@@ -278,6 +306,57 @@ class PredictiveTests(unittest.TestCase):
         self.mode.timeout()
         self.assertIn("Timed out during lock after 1 Z readback", self.request_tcp.getErrorMessage())
         self.assertIsNone(self.mode.ready)
+
+    def test_four_readback_retries_share_one_lock_deadline(self):
+        self.focus_z = -93.4
+        self.ir_response = lambda z: -6.7993 + .1 * (z - self.focus_z)
+        self.request(x=-24982.21, y=2752.51, z=-81.7, target=-6.7993)
+        self.app.processEvents()
+        self.assertEqual(self.mode.timer.interval(), 20000)
+        with mock.patch.object(self.mode.timer, "start", wraps=self.mode.timer.start) as start:
+            for delta in (-.1, .1, -.1, .1):
+                self.simulateReadbackChange(delta)
+            start.assert_not_called()
+        self.assertEqual(self.mode.resamples, 4)
+        self.assertIn("Last Z readback change +0.100 um", self.mode.lockTimeoutMessage())
+        self.drive()
+        self.assertEqual(len(self.mode.model.anchors), 5)
+        self.assertAlmostEqual(self.mode.ready[2], self.focus_z)
+        self.assertEqual(self.mode.timer.interval(), 2000)
+
+    def test_timeout_reports_no_fresh_window_and_respects_custom_limit(self):
+        settings = self.view.getParameters().copy()
+        settings.setv("predictive_z.initialization_timeout_s", 12.5)
+        self.view.newParameters(settings)
+        self.request()
+        self.app.processEvents()
+        self.assertEqual(self.mode.timer.interval(), 12500)
+        self.sendReading(has_frame=False)
+        self.sendReading(paired=False)
+        self.sendReading(good=False)
+        self.sendReading()
+        self.mode.timeout()
+        error = self.request_tcp.getErrorMessage()
+        self.assertIn("limit 12.5 s", error)
+        self.assertIn("Usable IR frames 1/3 reviewed", error)
+        self.assertIn("No complete window", error)
+        self.assertIsNotNone(self.control.predictiveGuard())
+        self.assertNotIn("2SCAN", self.fake.commands)
+
+    def test_timeout_retains_last_window_after_signal_loss(self):
+        self.request(z=46.)
+        self.app.processEvents()
+        for offset in [-.05, .01, .04]:
+            self.sendReading(offset=offset)
+        self.sendReading(good=False)
+        self.mode.timeout()
+        error = self.request_tcp.getErrorMessage()
+        self.assertIn("Usable IR frames 3/4 reviewed", error)
+        self.assertIn("Last IR median 0.01000 at Z 46.000", error)
+        self.assertIn("Z error +0.100 um, noise 0.300 um", error)
+        self.assertEqual(self.msg.getRefCount(), 0)
+        self.assertIsNone(self.mode.ready)
+        self.assertFalse(self.jobs)
 
     def test_large_z_change_stops_without_correction(self):
         self.request()

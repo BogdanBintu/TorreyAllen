@@ -24,11 +24,12 @@ class Settings:
     calibration_min_r2: float = 0.90
     ir_frames: int = 3
     ir_timeout_s: float = 2.
-    initialization_timeout_s: float = 10.
+    initialization_timeout_s: float = 20.
     warning_window: int = 5
     warning_same_sign: int = 4
     warning_threshold_um: float = 3.
     warning_cooldown_fovs: int = 20
+    surface_max_extrapolation_um: float = 8.
 
     def __post_init__(self):
         for key, value in vars(self).items():
@@ -259,8 +260,9 @@ class Predictor:
             beta = robust_fit(design, z, w)
         if beta is None or not np.isfinite(beta[0]):
             return None
-        # Bound extrapolation outside the local observations.
-        if not z.min() - cfg.initialization_z_step_um <= beta[0] <= z.max() + cfg.initialization_z_step_um:
+        # Bound the fit relative to the offset-corrected local Z range.
+        margin = cfg.surface_max_extrapolation_um
+        if not z.min() - margin <= beta[0] <= z.max() + margin:
             return None
         return float(beta[0])
 

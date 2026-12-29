@@ -49,8 +49,9 @@ These settings live under `focuslock.configuration.parameters.predictive_z` in t
 | distance_sigma_um | 500 | Gaussian distance weighting scale |
 | surface_fit_order | 1 | Plane. Set to 2 to allow a quadratic with at least 20 sites and adequate rank |
 | initialization_radius_um | 300 | Distance of each cross arm from the center |
-| initialization_z_step_um | 3 | Probe displacement on each side of the settled Z. Also limits spatial extrapolation beyond the observed height range |
-| initialization_timeout_s | 10 | Bracketed lock timeout per site after arrival |
+| initialization_z_step_um | 3 | Probe displacement on each side of the settled Z during five-point calibration |
+| surface_max_extrapolation_um | 8 | Allowed distance above or below the range of nearby Z values corrected to the requested offset. A prediction outside this margin triggers another cross. Set to 3 to restore the original default margin |
+| initialization_timeout_s | 20 | Maximum seconds to acquire bracketed lock at each cross site after arrival. A successful lock advances immediately. Readback retries share this deadline |
 | ir_frames | 3 | Fresh readings per passive measurement or probe |
 | ir_timeout_s | 2 | Time per measurement attempt and maximum age of the prepared field before film request |
 | calibration_history_size | 100 | Maximum number of scan trajectories retained |
@@ -66,6 +67,12 @@ These settings live under `focuslock.configuration.parameters.predictive_z` in t
 | warning_cooldown_fovs | 20 | Subsequent fields to suppress repeat warnings |
 
 A scan also needs increasing timestamps, the expected response direction, a duration between 75% and 110% of nominal travel time and at least five retained samples. A warning reports the signed median of `f(target) - f(measured)` in Dave as a minor warning and in that movie's XML. It does not pause or move the stage.
+
+### Initialization lock timeouts
+
+The active HAL preset can override the setup XML. Check `focuslock.predictive_z.initialization_timeout_s` if the error displays a different time limit. The separate `ir_timeout_s` still applies to the stationary probes and passive pre-scan reading.
+
+On timeout, Dave reports the number of usable IR fits among fresh frames reviewed by the lock, excluding polls discarded during motion. If a complete window was available, it reports its median offset, Z position, age, calibrated Z error and noise (median absolute deviation). An older window may precede a later correction or loss of signal. The proposed correction is the controller's calculation before motor step limits or readback checks. The readback change is the difference between the encoder reading and the Z paired with the IR sample at the last retry. No movie is started on failure.
 
 ## Software checks
 

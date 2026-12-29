@@ -169,6 +169,10 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
         self.retried = False
         self.last_reading = time.monotonic()
         self.generation = self.stage.focus_context_generation
+        if self.phase == "lock":
+            self.lock_frames = self.lock_usable = 0
+            self.last_lock_window = None
+            self.last_retry_delta = None
         seconds = self.cfg.initialization_timeout_s if self.phase == "lock" else self.cfg.ir_timeout_s
         self.timer.start(max(1, int(1000 * seconds)))
 
@@ -211,10 +215,44 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
                                   limit, reference, self.settled_z, actual))
         self.generation = generation
         self.resamples += 1
+        self.last_retry_delta = actual - reference
         self.clearSamples()
         self.resetRefinement()
         # The existing site deadline still applies. The bracketed lock
         # requires new IR samples acquired after Tiger invalidated the old set.
+
+    def chooseCorrection(self, sample, stage):
+        # Keep only the last complete window for a possible timeout message.
+        correction, accepted = super().chooseCorrection(sample, stage)
+        self.last_lock_window = (sample, float(np.median([o for _, o in self.samples])),
+                                 correction, accepted)
+        return correction, accepted
+
+    def lockTimeoutMessage(self):
+        lines = ["Timed out during lock after {} Z readback retries (limit {:g} s).".format(
+            self.resamples, self.cfg.initialization_timeout_s),
+            "Usable IR frames {}/{} reviewed. Target {:.5f} um.".format(
+                self.lock_usable, self.lock_frames, self.lm_target)]
+        if self.last_lock_window is None:
+            lines.append("No complete window of {} IR samples.".format(self.samples.maxlen))
+        else:
+            sample, offset, correction, accepted = self.last_lock_window
+            age = time.monotonic() - sample.timestamp
+            lines.append("Last IR median {:.5f} at Z {:.3f} um ({:.2f} s ago).".format(
+                offset, sample.z, age))
+            lines.append("Calibrated Z error {:+.3f} um, noise {:.3f} um.".format(
+                sample.error, sample.noise))
+            if self.stage.focus_move_pending:
+                lines.append("Z correction pending.")
+            elif accepted:
+                lines.append("Last window passed. Lock confirmation incomplete.")
+            elif correction:
+                lines.append("Last proposed correction {:+.3f} um.".format(correction))
+            else:
+                lines.append("Last window did not pass and produced no correction.")
+        if self.last_retry_delta is not None:
+            lines.append("Last Z readback change {:+.3f} um.".format(self.last_retry_delta))
+        return "\n".join(lines)
 
     def timeout(self):
         if self.message is None:
@@ -223,6 +261,8 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
             self.checkSite()
             if self.stage.focusIsSuspended():
                 self.finish("Stage state changed while waiting for IR")
+            elif self.phase == "lock":
+                self.finish(self.lockTimeoutMessage())
             elif self.phase == "passive" and not self.retried:
                 self.retried = True
                 self.readings.clear()
@@ -272,7 +312,14 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
             if (not stage.focus_move_pending and correction is not None and
                     correction[0] + 1 == stage.focus_sample_generation):
                 self.settled_z = correction[2]
+            previous = self.last_frame_at
             super().handleQPDUpdate(state)
+            # The parent advances last_frame_at only for fresh frames while
+            # stationary. An incomplete or weak fit clears its sample buffer.
+            if self.last_frame_at != previous and self.last_frame_at is not None:
+                self.lock_frames += 1
+                if self.samples:
+                    self.lock_usable += 1
             if not super().isGoodLock():
                 return
             offset = float(np.median([sample[1] for sample in self.samples]))

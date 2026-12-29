@@ -621,11 +621,12 @@
                         <calibration_min_r2 type="float">0.9</calibration_min_r2>
                         <ir_frames type="int">3</ir_frames>
                         <ir_timeout_s type="float">2.0</ir_timeout_s>
-                        <initialization_timeout_s type="float">10.0</initialization_timeout_s>
+                        <initialization_timeout_s type="float">20.0</initialization_timeout_s>
                         <warning_window type="int">5</warning_window>
                         <warning_same_sign type="int">4</warning_same_sign>
                         <warning_threshold_um type="float">3.0</warning_threshold_um>
                         <warning_cooldown_fovs type="int">20</warning_cooldown_fovs>
+                        <surface_max_extrapolation_um type="float">8.0</surface_max_extrapolation_um>
                     </predictive_z>
                     <calibration_scan>
                         <zmin type="float">-50.0</zmin>
