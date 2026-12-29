@@ -1,0 +1,72 @@
+# Predictive Z for Dave and HAL
+
+Predictive Z is an opt-in HAL focus-lock mode for the motorized Tiger stage and encoder-triggered movies. The patch builds on the informative `.off` changes. It keeps the existing file format and reads the same IR samples in memory. It adds no separate logger or evaluation mode.
+
+## First run
+
+1. With HAL and Dave closed, apply the incremental patch in the TorreyAllen checkout. Start HAL with the updated `Paramaters/Hal_paramaters4camWithIR.xml` or its Bogdan variant. Existing mode order and default selection stay unchanged.
+2. Load your usual encoder preset **before** moving. Verify the IR metric, spots and calibration match, and that Bracketed Calibrated Z works with this sample. Predictive Z uses that calibration to acquire the initial reference sites. It needs XY move feedback, the motorized Z lock and encoder scanning enabled.
+3. Start with two or three nearby fields in a region with valid IR signal. Leave at least 300 µm clearance along both XY axes around any potential initialization center. The cross does not consult the Steve mask. Verify the actual travel limits, initial Z estimate, bracketed correction settings and scan range. The ±3 µm probes are additional to any movement needed to acquire the lock.
+4. In HAL's Focus Lock window select **Predictive Z** and click **Lock**. This arms the mode. The first Dave move starts the cross. Use a comma-separated four-column positions file without a header. Supply finite X, Y, approximate HAL Z and desired offset in microns, as saved by Steve. The target spin box in HAL displays nanometers.
+5. Run the normal Dave sequence with one move per saved, fixed-length movie. Keep the existing Confirm Focus action if present. Avoid pauses or changing the preset between the move and the movie. HAL checks the prepared position again before starting the film. If it expires, repeat the move.
+6. Confirm that the cross produces no movies, the first movie is at the requested center and the next supported field uses a direct move. Inspect the actual image stacks for focus and depth coverage before scaling up. An IR residual alone cannot establish image focus.
+7. To leave this workflow, unlock and select the previous mode, for example **Bracketed Calibrated Z**. Switch back before XY-only commands or Steve mosaics. Unlocking, disconnecting the TCP client or changing the calibration or predictive settings clears the in-memory model. Unlock and re-arm after changing the sample or IR optics.
+
+## What HAL does
+
+- When local data are insufficient, HAL visits left, down, right, up and the center, in stage coordinates. The first move uses the file Z. Each site locks to the center's requested offset with bracketed feedback. HAL records the settled Z and offset, then measures at Z minus and plus the probe step. It needs at least three monotone triplets and a usable surface fit. The center movie uses the fitted Z.
+- During active locking at a cross site, Tiger rechecks Z before correcting. If the readback has changed slightly, HAL discards the old IR readings and collects fresh ones at the same site within the original timeout. Both the change from the IR reference and the accumulated change from the last verified Z must be within the motorized Z `focus_lock.move_tolerance_um` (default 0.5 µm). This check applies even when `check_move_tolerance` is false. Larger changes, manual moves and hardware errors stop preparation. The error includes the cross site and phase, requested move and last known coordinates. The arm coordinates can differ from the movie center shown in Dave.
+- At a supported field, HAL uses a verified XYZ move and measures the median of fresh, complete IR fits at fixed Z. It never corrects a valid prediction in response to a single offset discrepancy. The focus check indicates readiness for acquisition. A missing passive reading gets one retry at fixed Z, followed by at most one recovery cross. A failed move, failed initialization or stale position returns an error to Dave.
+- HAL checks the commanded and measured pre-scan Z and both scan endpoints against its configured Z limits. It refreshes the absolute Tiger scan range for each field even if the recipe requests encoder range reuse. The combined move to the next field is still available.
+- Only a saved TCP movie with the expected fixed frame count contributes its pre-scan measurement. An unusable IR trajectory is excluded from calibration independently. No partial movie is needed for initialization.
+
+## Two estimates
+
+For the local surface HAL translates each measured neighbor to the requested offset using
+`Z_i + f(target) - f(offset_i)`. It fits these heights with a distance-weighted robust plane centered on the new XY. Its intercept gives the requested Z. The new field's observed offset is only needed after arrival. HAL retains raw points so that all heights reflect the current curve.
+
+For the shared calibration HAL fits `Z = b_i + f(offset)` with a separate intercept per trajectory. It centers Z and each polynomial feature within a trajectory. Stationary probes supply measured Z differences. Scan differences come from distinct IR camera timestamps and the signed velocity derived from the active encoder settings. This assumes constant speed over the retained part of the scan. It does not require one IR exposure per main frame or use the cached stage-Z column as a moving encoder readout. Use single-exposure IR samples with sensor timestamps for online updates.
+
+The fit uses robust regression, tries lower degrees if necessary, checks the derivative sign and checks the predicted probe spans against measured spans. Failed updates leave the previous curve in place. Compatible scan history can survive a new cross. Motion predictions require supported offsets. Only the warning estimate can extend beyond the fitted interval using the tangent at its edge.
+
+### If the five-point fit fails
+
+The last positive probe at the center triggers the fit across all five sites. The text `cross 5/5, plus` identifies when the fit ran. It does not identify an outlier. HAL requires at least three sites with the expected offset direction and a maximum pairwise Z difference error of at most 30% of each site's measured Z span. With ±3 µm probes, a 6 µm span gives a 1.8 µm error limit.
+
+If the pooled fit fails, HAL computes the median of the signed endpoint slopes ΔZ/Δoffset and tests all three readings at each site against that common response. If at least three sites agree, HAL refits the shared curve using their probe triplets. If that refit fails, the validated median response supplies a temporary shared linear calibration over the agreeing sites' measured offset range. Later accepted encoder scans still update the shared nonlinear model. The surface fit keeps the original five settled lock observations separately. This retry adds no moves or exposures.
+
+If agreement is insufficient, Dave stops before the movie. The error lists the IR offsets in increasing Z order (minus probe, lock, plus probe), lock Z and measured Z span, all in microns. L, D, R, U and C identify the negative X, negative Y, positive X, positive Y and center sites, respectively. The median slope test reports the maximum pairwise Z difference error as a percentage of measured span for each eligible site. Save a screenshot for troubleshooting since these measurements precede the movie's `.off` file.
+
+## Settings
+
+These settings live under `focuslock.configuration.parameters.predictive_z` in the HAL setup XML. The corresponding preset section is `focuslock.predictive_z`. Values below are starting points for instrument testing.
+
+| Setting | Default | Meaning |
+|---|---:|---|
+| surface_history_size | 50 | Most recent completed fields retained |
+| surface_radius_um | 1000 | Maximum XY distance to the requested field |
+| surface_min_neighbors | 10 | Distinct local movie sites needed to use movies alone. During startup include local cross sites, with at least five distinct, well-distributed sites overall |
+| distance_sigma_um | 500 | Gaussian distance weighting scale |
+| surface_fit_order | 1 | Plane. Set to 2 to allow a quadratic with at least 20 sites and adequate rank |
+| initialization_radius_um | 300 | Distance of each cross arm from the center |
+| initialization_z_step_um | 3 | Probe displacement on each side of the settled Z. Also limits spatial extrapolation beyond the observed height range |
+| initialization_timeout_s | 10 | Bracketed lock timeout per site after arrival |
+| ir_frames | 3 | Fresh readings per passive measurement or probe |
+| ir_timeout_s | 2 | Time per measurement attempt and maximum age of the prepared field before film request |
+| calibration_history_size | 100 | Maximum number of scan trajectories retained |
+| calibration_fit_order | 3 | Highest allowed degree of the monotone polynomial |
+| calibration_update_interval | 1 | Refit after this many qualifying scans |
+| calibration_min_frames | 10 | Minimum distinct usable IR samples before trimming |
+| calibration_max_gap_ms | 150 | Maximum gap between consecutive usable IR samples |
+| calibration_trim_fraction | 0.15 | Fraction of elapsed time removed at each end |
+| calibration_min_r2 | 0.90 | Minimum linear trend R² for the trimmed IR trace |
+| warning_window | 5 | Number of recent residuals considered |
+| warning_same_sign | 4 | Minimum number matching the median sign |
+| warning_threshold_um | 3 | Minimum absolute median equivalent Z discrepancy |
+| warning_cooldown_fovs | 20 | Subsequent fields to suppress repeat warnings |
+
+A scan also needs increasing timestamps, the expected response direction, a duration between 75% and 110% of nominal travel time and at least five retained samples. A warning reports the signed median of `f(target) - f(measured)` in Dave as a minor warning and in that movie's XML. It does not pause or move the stage.
+
+## Software checks
+
+Run `python -m unittest storm_control.test.test_predictive_z` from the repository root in the HAL environment. These tests simulate the Tiger and IR camera. Physical focus precision, sample clearance, timing and calibration stability require validation on the microscope.

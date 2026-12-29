@@ -587,6 +587,8 @@ class Film(halModule.HalModule):
                 self.view.enableUI(True)
                     
         elif message.isType("configuration"):
+            if "predictive guard" in message.getData()["properties"]:
+                self.predictive_guard = message.getData()["properties"]["predictive guard"]
             if message.sourceIs("feeds"):
                 self.camera_functionalities = []
                 for name in message.getData()["properties"]["feed names"]:
@@ -669,8 +671,20 @@ class Film(halModule.HalModule):
         elif message.isType("start film request"):
             if self.locked_out:
                 raise halExceptions.HalException("'start film request' received while locked out.")
+            # Check after any TCP parameter switch and before arming a camera.
+            request = message.getData()["request"]
+            guard = getattr(self, "predictive_guard", None)
+            error = guard(request.isTCPRequest()) if guard is not None else None
+            if error:
+                if request.isTCPRequest():
+                    failure = params.StormXMLObject()
+                    failure.add(params.ParameterString(name="predictive_error", value=error))
+                    self.setLockout(False, acquisition_parameters=failure)
+                else:
+                    halMessageBox.halMessageBoxInfo(error, is_error=True)
+                return
             self.setLockout(True)
-            film_settings = self.view.getFilmSettings(message.getData()["request"])
+            film_settings = self.view.getFilmSettings(request)
             if film_settings is not None:
                 film_settings.setPixelSize(self.pixel_size)
                 self.startFilmingLevel1(film_settings)

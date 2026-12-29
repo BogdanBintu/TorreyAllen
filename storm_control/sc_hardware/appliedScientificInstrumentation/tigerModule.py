@@ -229,6 +229,8 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
         self.focus_lock_active = False
         self.focus_move_pending = False
         self.focus_move_failed = False
+        self.focus_failure_detail = None
+        self.focus_reference_mismatch = None
         self.focus_sample_generation = 0
         self.focus_sample_after = 0.0
         self.focus_context_generation = 0
@@ -308,14 +310,18 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
     def setFocusLockActive(self, active):
         self.invalidateFocusSample()
         self.focus_move_failed = False
+        self.focus_failure_detail = None
         self.focus_lock_active = active
 
-    def invalidateFocusSample(self, *, correction=False):
+    def invalidateFocusSample(self, *, correction=False, reference_mismatch=None):
         self.focus_sample_generation += 1
         self.focus_sample_after = time.monotonic()
         # Corrections require a fresh IR frame, but their measured endpoints
         # belong to the same convergence episode. Other moves reset it.
         if not correction:
+            # Publish the cause before the generation. A manual move, lock
+            # change or scan always clears any previous readback mismatch.
+            self.focus_reference_mismatch = reference_mismatch
             self.focus_context_generation += 1
 
     def focusSampleIsFresh(self, sample_started_at):
@@ -367,7 +373,7 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
                 # The IR measurement was paired with an older encoder
                 # position (for example after movement from the joystick).
                 # Require a new sample instead of moving from the old pose.
-                self.invalidateFocusSample()
+                self.invalidateFocusSample(reference_mismatch=(reference_z, start_z))
                 return self.z_position
             target = min(self.maximum, max(self.minimum, start_z + step))
             if target != start_z and generation == self.focus_sample_generation and not self.focusIsSuspended():
@@ -383,7 +389,10 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
         except tiger.TigerPositionBusy:
             # The next IR reading can try again after the axis stops.
             pass
-        except Exception:
+        except Exception as error:
+            self.focus_failure_detail = ("Z correction failed" +
+                (" before motion" if target is None else " toward {:.3f} um".format(target)) +
+                " ({})".format(error))
             self.focus_move_failed = True
             if target is None:
                 logger.exception("Motorized Z focus correction failed before commanding motion")
@@ -514,8 +523,9 @@ class TigerZStageFunctionality(stageZModule.ZStageFunctionalityBuffered):
                         self.setHardwarePosition(self.z_stage.axesPositionStrict(("Z",))["z"])
                 except tiger.TigerPositionBusy:
                     pass
-                except Exception:
+                except Exception as error:
                     if not self.focus_move_failed:
+                        self.focus_failure_detail = "Z position read failed ({})".format(error)
                         logger.exception("Could not read the motorized Z position")
                     self.focus_move_failed = True
             else:
@@ -1169,69 +1179,89 @@ class TigerController(stageModule.StageModule):
                 return
             message.addResponse(halMessage.HalMessageResponse(
                 source=self.module_name, data={"handled": True}))
-            z_fn = None
-            xy_started = False
-            try:
-                if (self.encoder_scan_for_film or
-                        (self.encoder_scan is not None and self.encoder_scan.scan_started)):
-                    raise tiger.TigerMoveError("Cannot move the stage during an encoder movie")
-                raw_z = None
-                if not keep_z or returning_focus:
-                    z_fn = self.z_stage_fn
-                    if z_fn is None:
-                        raise tiger.TigerMoveError("stage_z requires a configured motorized z_stage")
-                    # NaN uses the measured *previous* focus Z as the
-                    # first guess at the next FOV. Explicit Z still wins.
-                    target = -self.encoder_focus_z if keep_z else z_target
-                    raw_z = z_fn.feedbackTarget(target)
-                fn.beginFeedbackMove()
-                xy_started = True
-                if z_fn is not None:
-                    z_fn.beginFeedbackMove(encoder_return=returning_focus)
-                if returning_focus:
-                    self.encoder_return_timer.stop()
-                if lock_target is not None:
-                    # The lock is suspended now (XY and, if used, Z feedback
-                    # moves are active), and stays so until this move's
-                    # worker finishes. Apply the new target before it can
-                    # re-engage.
-                    self.z_stage_fn.lockTargetRequested.emit(lock_target)
-                    acquisitionTiming.event("focus lock target set for move",
-                                            lock_target=lock_target)
-            except Exception as error:
-                if xy_started:
-                    fn.handleFeedbackMoveFinished(None)
-                tcp_message.setError(True, str(error))
+            predictive = getattr(self.z_stage_fn, "predictive_mode", None)
+            if predictive is not None:
+                predictive.prepare(self, message, lock_target, z_target)
                 return
-
-            def move_stage():
-                pos = None
-                try:
-                    x, y = tcp_message.getData("stage_x"), tcp_message.getData("stage_y")
-                    if z_fn is None:
-                        pos = fn.moveWithFeedback(x, y)
-                    else:
-                        pos = self.moveXYZWithFeedback(
-                            x, y, raw_z, returning_focus=returning_focus,
-                            use_saved_focus=returning_focus and keep_z)
-                    if returning_focus:
-                        self.encoder_focus_z = None
-                        self.encoder_focus_return_pending = False
-                        acquisitionTiming.event("encoder deferred focus returned", method="XYZ")
-                except Exception as error:
-                    tcp_message.setError(True, str(error))
-                finally:
-                    if z_fn is not None:
-                        z_fn.feedbackMoveFinished.emit(None if pos is None else pos["z"])
-                    fn.feedbackMoveFinished.emit(pos)
-                    if returning_focus and pos is not None:
-                        self.encoderFilmFinished.emit()
-
-            # Holding this HAL message delays the TCP acknowledgement. Dave
-            # starts the next action only after the worker finishes or fails.
-            hardwareModule.runHardwareTask(self, message, move_stage)
+            self.runStageMove(message, tcp_message.getData("stage_x"), tcp_message.getData("stage_y"),
+                              z_target, lock_target)
             return
         super().tcpMessage(message)
+
+    def moveForPrediction(self, message, x, y, z, arrived):
+        if self.worker is not None or self.z_stage_fn.focus_move_pending:
+            raise tiger.TigerMoveError("Wait for the previous motor worker to finish")
+        self.runStageMove(message, x, y, z, None, arrived=arrived)
+
+    def runStageMove(self, message, x, y, z_target, lock_target, arrived=None):
+        fn = self.stage_functionality
+        tcp_message = message.getData()["tcp message"]
+        keep_z = math.isnan(z_target)
+        returning_focus = self.encoder_focus_return_pending
+        z_fn = None
+        xy_started = False
+        try:
+            if (self.encoder_scan_for_film or
+                    (self.encoder_scan is not None and self.encoder_scan.scan_started)):
+                raise tiger.TigerMoveError("Cannot move the stage during an encoder movie")
+            raw_z = None
+            if not keep_z or returning_focus:
+                z_fn = self.z_stage_fn
+                if z_fn is None:
+                    raise tiger.TigerMoveError("stage_z requires a configured motorized z_stage")
+                # NaN uses the measured *previous* focus Z as the
+                # first guess at the next FOV. Explicit Z still wins.
+                target = -self.encoder_focus_z if keep_z else z_target
+                raw_z = z_fn.feedbackTarget(target)
+            fn.beginFeedbackMove()
+            xy_started = True
+            if z_fn is not None:
+                z_fn.beginFeedbackMove(encoder_return=returning_focus)
+            if returning_focus:
+                self.encoder_return_timer.stop()
+            if lock_target is not None:
+                # The lock is suspended now (XY and, if used, Z feedback
+                # moves are active), and stays so until this move's
+                # worker finishes. Apply the new target before it can
+                # re-engage.
+                self.z_stage_fn.lockTargetRequested.emit(lock_target)
+                acquisitionTiming.event("focus lock target set for move",
+                                        lock_target=lock_target)
+        except Exception as error:
+            if xy_started:
+                fn.handleFeedbackMoveFinished(None)
+            if arrived is not None:
+                raise
+            tcp_message.setError(True, str(error))
+            return
+
+        def move_stage():
+            pos = None
+            try:
+                if z_fn is None:
+                    pos = fn.moveWithFeedback(x, y)
+                else:
+                    pos = self.moveXYZWithFeedback(
+                        x, y, raw_z, returning_focus=returning_focus,
+                        use_saved_focus=returning_focus and keep_z)
+                if returning_focus:
+                    self.encoder_focus_z = None
+                    self.encoder_focus_return_pending = False
+                    acquisitionTiming.event("encoder deferred focus returned", method="XYZ")
+            except Exception as error:
+                tcp_message.setError(True, str(error))
+            finally:
+                if z_fn is not None:
+                    z_fn.feedbackMoveFinished.emit(None if pos is None else pos["z"])
+                fn.feedbackMoveFinished.emit(pos)
+                if returning_focus and pos is not None:
+                    self.encoderFilmFinished.emit()
+                if arrived is not None:
+                    arrived.emit(message, pos)
+
+        # Holding this HAL message delays the TCP acknowledgement. Dave
+        # starts the next action only after the worker finishes or fails.
+        hardwareModule.runHardwareTask(self, message, move_stage)
 
     def readCurrentXYZ(self):
         """Worker only: query hardware, return microns in HAL display sign."""
@@ -1285,7 +1315,9 @@ class TigerController(stageModule.StageModule):
             self.encoder_scan_for_film = True
             self.encoder_scan_triggered = False
             film_settings = message.getData()["film settings"]
-            self.encoder_reuse_setup = film_settings.reuseEncoderScan()
+            # SCANR contains absolute Z coordinates. A prediction needs its own range.
+            self.encoder_reuse_setup = (film_settings.reuseEncoderScan() and
+                                        getattr(self.z_stage_fn, "predictive_mode", None) is None)
             self.encoder_defer_focus_return = (
                 self.encoder_scan.settings.combine_focus_return_with_xy and
                 film_settings.isTCPRequest() and film_settings.followedByXYMove() and

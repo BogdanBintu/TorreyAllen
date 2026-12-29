@@ -338,6 +338,11 @@ class TCPActionTakeMovie(TCPAction):
         elif message.isType("film lockout"):
             if not message.getData()["locked out"]:
                 acq_p = message.getData()["acquisition parameters"]
+                if acq_p.has("predictive_error"):
+                    self.tcp_message.setError(True, acq_p.get("predictive_error"))
+                    return True
+                if acq_p.has("predictive_warning"):
+                    self.tcp_message.addResponse("predictive_warning", acq_p.get("predictive_warning"))
                 if acq_p.has("spot_counts"):
                     self.tcp_message.addResponse("found_spots", acq_p.get("spot_counts"))
                 return True

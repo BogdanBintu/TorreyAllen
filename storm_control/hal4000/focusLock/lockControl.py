@@ -14,6 +14,7 @@ import tifffile
 
 import storm_control.hal4000.halLib.halMessage as halMessage
 from storm_control.sc_library import acquisitionTiming
+from storm_control.hal4000.focusLock.predictiveMode import PredictiveZLockMode
 
 
 class OffsetColumns:
@@ -247,6 +248,8 @@ class LockControl(QtCore.QObject):
         if self.lock_mode is not None:
             self.lock_mode.done.disconnect(self.handleDone)
 
+        self.z_stage_functionality.predictive_mode = (
+            new_mode if isinstance(new_mode, PredictiveZLockMode) else None)
         self.lock_mode = new_mode
         self.lock_mode.done.connect(self.handleDone)
 
@@ -329,6 +332,15 @@ class LockControl(QtCore.QObject):
         if self.lock_mode is not None:
             self.lock_mode.setLockTarget(target)
 
+    def predictiveGuard(self, tcp=True):
+        mode = self.lock_mode
+        if isinstance(mode, PredictiveZLockMode):
+            if mode.message is not None:
+                return "Predictive Z preparation still running."
+            if tcp and not mode.isGoodLock():
+                return "Predictive Z has no fresh, verified position. Repeat the Dave move."
+        return None
+
     def handleTCPMessage(self, message):
         """
         Handles TCP messages from tcpControl.TCPControl.
@@ -341,6 +353,13 @@ class LockControl(QtCore.QObject):
         
         tcp_message = message.getData()["tcp message"]
         if tcp_message.isType("Check Focus Lock"):
+            if isinstance(self.lock_mode, PredictiveZLockMode) and not tcp_message.isTest():
+                # No conventional search or correction on a passive field.
+                error = self.predictiveGuard()
+                tcp_message.addResponse("focus_status", error is None)
+                if error:
+                    tcp_message.setError(True, error)
+                return True
             if tcp_message.isTest():
                 tcp_message.addResponse("duration", 2)
                 
@@ -493,6 +512,8 @@ class LockControl(QtCore.QObject):
                 self.controlMessage.emit(halMessage.HalMessage(m_type = "daq waveforms",
                                                                data = {"waveforms" : [waveform]}))
                 
+            if isinstance(self.lock_mode, PredictiveZLockMode):
+                self.lock_mode.beginMovie(film_settings)
             self.lock_mode.startFilm()
         
     def startLock(self, lock_target = None):

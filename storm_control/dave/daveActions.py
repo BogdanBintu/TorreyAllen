@@ -381,7 +381,9 @@ class DACheckFocus(DaveAction):
             message.setError(True, error_message)
         
         # Handle the reply but treat errors specific to this class as warnings
-        DaveAction.handleReply(self, message, warning = True) 
+        predictive_failure = (message.hasError() and
+                              message.getErrorMessage().startswith("Predictive Z"))
+        DaveAction.handleReply(self, message, warning=not predictive_failure)
 
     ## isMinorWarning
     #
@@ -1420,7 +1422,15 @@ class DATakeMovie(DaveAction):
             err_str = str(found_spots) + " found molecules is less than the target: "
             err_str += str(self.min_spots)
             message.setError(True, err_str)
-        DaveAction.handleReply(self,message)                
+        warning = message.getResponse("predictive_warning")
+        minor = bool(warning and not message.hasError() and not message.isTest())
+        if minor:
+            message.setError(True, warning)
+        DaveAction.handleReply(self, message, warning=minor)
+
+    def isMinorWarning(self, message):
+        return bool(message.getResponse("predictive_warning") and
+                    message.getErrorMessage() == message.getResponse("predictive_warning"))
 
     ## setup
     #

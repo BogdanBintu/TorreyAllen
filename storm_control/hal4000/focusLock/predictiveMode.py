@@ -1,0 +1,357 @@
+"""Opt-in Predictive Z mode. The GUI thread sequences verified Tiger workers."""
+from collections import deque
+import logging
+import math
+import time
+
+import numpy as np
+from PyQt5 import QtCore
+
+from storm_control.hal4000.focusLock import lockModes, predictiveZ
+from storm_control.sc_library import parameters as params
+
+
+class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
+    """Use active feedback only while finding each stationary reference."""
+    arrived = QtCore.pyqtSignal(object, object)
+
+    def __init__(self, **kwds):
+        super().__init__(**kwds)
+        self.name = "Predictive Z"
+        self.message = self.model = self.ready = self.movie = None
+        self.phase = "idle"
+        self.timer = QtCore.QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self.timeout)
+        self.arrived.connect(self.onArrival, QtCore.Qt.QueuedConnection)
+        if not self.parameters.has("predictive_z"):
+            section = self.parameters.addSubSection("predictive_z")
+            for key, default in vars(predictiveZ.Settings()).items():
+                cls = params.ParameterInt if isinstance(default, int) else params.ParameterFloat
+                section.add(cls(name=key, value=default, description=key.replace("_", " ")))
+
+    def newParameters(self, parameters):
+        previous = self.calibration
+        super().newParameters(parameters)
+        p = parameters.get("predictive_z")
+        try:
+            cfg = predictiveZ.Settings(**{k: p.get(k) for k in vars(predictiveZ.Settings())})
+        except ValueError as error:
+            self.calibration = None
+            self.calibration_error = str(error)
+            self.resetRun()
+            return
+        if (getattr(self, "cfg", None) != cfg or previous is None or self.calibration is None
+                or any(not np.array_equal(a, b) for a, b in zip(previous, self.calibration))):
+            self.resetRun()
+        self.cfg = cfg
+
+    @property
+    def stage(self):
+        return lockModes.LockMode.z_stage_functionality
+
+    def startLock(self, target=None):
+        self.resetRun()
+        super().startLock(target)
+
+    def stopLock(self):
+        self.resetRun()
+        super().stopLock()
+
+    def resetRun(self):
+        if self.message is not None:
+            self.finish("Preparation cancelled")
+        self.ready = self.movie = self.model = None
+        self.clearSamples()
+        self.resetRefinement()
+
+    def handleJump(self, jumpsize):
+        if self.message is None and self.movie is None:
+            super().handleJump(jumpsize)
+
+    def setLockTarget(self, target):
+        if self.message is not None and target != self.lm_target:
+            self.finish("Lock target changed during preparation")
+        if target != self.lm_target:
+            self.ready = None
+        super().setLockTarget(target)
+
+    def atSite(self, site):
+        xy = self.controller.stage_functionality
+        pos = xy.getCurrentPosition()
+        return (pos is not None and not xy.am_moving and
+                max(abs(pos["x"] - site[0]), abs(pos["y"] - site[1])) <= xy.move_wait_settings["tolerance"])
+
+    def checkScanRange(self, z):
+        # Tiger uses the opposite sign from HAL. Validate both absolute ends.
+        settings = self.stage.encoder_scan.settings
+        start = z - settings.start_offset_um
+        self.stage.feedbackTarget(start)
+        self.stage.feedbackTarget(start - settings.travel_distance_um)
+
+    def isGoodLock(self):
+        if self.phase == "lock":
+            return super().isGoodLock()
+        return self.movie is not None or (self.ready is not None and
+                self.amLocked() and self.atSite(self.ready) and self.stage.encoder_scan.settings == self.ready_scan and
+                not self.stage.focusIsSuspended() and
+                not self.stage.focus_move_pending and self.ready_generation == self.stage.focus_sample_generation
+                and abs(self.stage.getCurrentPosition() - self.ready[2]) <= self.stage.focus_move_tolerance
+                and time.monotonic() - self.ready_at <= self.cfg.ir_timeout_s)
+
+    def prepare(self, controller, message, target, file_z):
+        tcp = message.getData()["tcp message"]
+        if self.message is not None or self.movie is not None:
+            tcp.setError(True, "Predictive Z is busy.")
+            return
+        self.ready = None
+        if not self.amLocked() or self.calibration is None:
+            tcp.setError(True, "Engage Lock in Predictive Z before running Dave.")
+            return
+        scan = self.stage.encoder_scan
+        if (scan is None or not scan.settings.enabled or not controller.stage_functionality.move_feedback
+                or self.stage.focus_move_pending or self.stage.focus_move_failed
+                or controller.encoder_scan_for_film or scan.scan_started):
+            tcp.setError(True, "Predictive Z requires an available Z stage, XY feedback and encoder scanning.")
+            return
+        message.incRefCount()
+        self.message = message
+        self.controller = controller
+        self.recovered = False
+        try:
+            x, y = float(tcp.getData("stage_x")), float(tcp.getData("stage_y"))
+            if target is None or not all(map(math.isfinite, (x, y, target, file_z))):
+                raise ValueError("Provide four finite columns X, Y, HAL Z and offset")
+            self.stage.feedbackTarget(file_z)
+            self.xy = x, y
+            self.file_z = file_z
+            super().setLockTarget(target)
+            if self.model is None:
+                sign = np.sign(self.calibration[1][-1] - self.calibration[1][0])
+                self.model = predictiveZ.Predictor(self.cfg, sign)
+            z = self.model.predict(x, y, target)
+            if z is None:
+                self.initialize()
+            else:
+                self.move(x, y, z, "passive")
+        except Exception as error:
+            self.finish(str(error))
+
+    def initialize(self):
+        x, y = self.xy
+        r = self.cfg.initialization_radius_um
+        self.cross = deque([(x-r, y), (x, y-r), (x+r, y), (x, y+r), (x, y)])
+        self.seeds, self.probes = [], []
+        self.move(*self.cross.popleft(), self.file_z, "lock")
+
+    def move(self, x, y, z, phase):
+        self.timer.stop()
+        if phase == "passive":
+            self.checkScanRange(z)
+        self.phase = "moving"
+        self.clearSamples()
+        self.resetRefinement()
+        self.next_phase = phase
+        self.destination = (x, y, z)
+        self.controller.moveForPrediction(self.message, x, y, z, self.arrived)
+
+    def onArrival(self, message, pos):
+        if self.message is not message:
+            return
+        if pos is None:
+            self.finish(message.getData()["tcp message"].getErrorMessage() or "XYZ move failed")
+            return
+        self.site = pos["x"], pos["y"]
+        self.settled_z = -pos["z"]
+        self.resamples = 0
+        self.phase = self.next_phase
+        self.readings = []
+        self.retried = False
+        self.last_reading = time.monotonic()
+        self.generation = self.stage.focus_context_generation
+        seconds = self.cfg.initialization_timeout_s if self.phase == "lock" else self.cfg.ir_timeout_s
+        self.timer.start(max(1, int(1000 * seconds)))
+
+    def siteDescription(self):
+        phase = self.next_phase
+        label = ("pre-scan" if phase == "passive" else
+                 "cross {}/5, {}".format(5 - len(self.cross), phase))
+        xy = self.controller.stage_functionality.getCurrentPosition()
+        current = ("XY unavailable" if xy is None else
+                   "X {:.3f}, Y {:.3f}".format(xy["x"], xy["y"]))
+        return ("{} | move requested XYZ ({:.3f}, {:.3f}, {:.3f}) um"
+                " | last readback {}, Z {:.3f} um").format(
+                    label, *self.destination, current, self.stage.getCurrentPosition())
+
+    def checkSite(self):
+        stage = self.stage
+        if stage.focus_move_failed:
+            raise ValueError(stage.focus_failure_detail or "Z stage operation failed")
+        if not self.atSite(self.site):
+            raise ValueError("XY moving, unavailable or outside {:.3f} um of arrival".format(
+                self.controller.stage_functionality.move_wait_settings["tolerance"]))
+        generation = stage.focus_context_generation
+        if generation == self.generation:
+            return
+
+        # Only a single stale reference during active initialization may be
+        # retried. Manual moves, scan transitions and any other invalidation
+        # still abort. Never move using the offset from the old Z.
+        mismatch = stage.focus_reference_mismatch
+        if (self.phase != "lock" or generation != self.generation + 1 or
+                mismatch is None or stage.focusIsSuspended() or not self.amLocked()):
+            raise ValueError("Stage or lock state changed while waiting for IR")
+        reference, actual = mismatch
+        limit = stage.focus_move_tolerance
+        # Bound accumulated readback changes since the last verified move too.
+        if (abs(actual - reference) > limit + 1.e-9 or
+                abs(actual - self.settled_z) > limit + 1.e-9):
+            raise ValueError(("Z changed beyond {:.3f} um (IR reference {:.3f},"
+                              " settled {:.3f}, measured {:.3f} um)").format(
+                                  limit, reference, self.settled_z, actual))
+        self.generation = generation
+        self.resamples += 1
+        self.clearSamples()
+        self.resetRefinement()
+        # The existing site deadline still applies. The bracketed lock
+        # requires new IR samples acquired after Tiger invalidated the old set.
+
+    def timeout(self):
+        if self.message is None:
+            return
+        try:
+            self.checkSite()
+            if self.stage.focusIsSuspended():
+                self.finish("Stage state changed while waiting for IR")
+            elif self.phase == "passive" and not self.retried:
+                self.retried = True
+                self.readings.clear()
+                self.timer.start(int(1000 * self.cfg.ir_timeout_s))
+            elif self.phase == "passive" and not self.recovered:
+                self.recovered = True
+                self.initialize()
+            else:
+                self.finish("Timed out during {} after {} Z readback retries. Check IR signal and Z.".format(
+                    self.phase, self.resamples))
+        except Exception as error:
+            self.finish(str(error))
+
+    def finish(self, error=None):
+        self.timer.stop()
+        message, self.message = self.message, None
+        if error and self.phase != "idle":
+            error += " [" + self.siteDescription() + "]"
+        self.phase = "idle"
+        if message is None:
+            return
+        if error:
+            self.ready = None
+            self.stage.invalidateFocusSample()
+            self.clearSamples()
+            message.getData()["tcp message"].setError(True, "Predictive Z: " + error)
+        message.decRefCount()
+
+    def handleQPDUpdate(self, state):
+        # Keep the normal display and .off writer alive even while Z is reserved.
+        lockModes.LockMode.qpd_state = state
+        if self.phase in ("idle", "moving"):
+            if self.phase == "idle" and self.movie is None and self.good_lock and not self.isGoodLock():
+                self.setLockStatus(False)
+            return
+        try:
+            self.readPosition(state)
+        except Exception as error:
+            logging.exception("Predictive Z preparation failed")
+            self.finish(str(error))
+
+    def readPosition(self, state):
+        stage = self.stage
+        self.checkSite()
+        if self.phase == "lock":
+            correction = stage.last_focus_correction
+            if (not stage.focus_move_pending and correction is not None and
+                    correction[0] + 1 == stage.focus_sample_generation):
+                self.settled_z = correction[2]
+            super().handleQPDUpdate(state)
+            if not super().isGoodLock():
+                return
+            offset = float(np.median([sample[1] for sample in self.samples]))
+            z = stage.getCurrentPosition()
+            dz = self.cfg.initialization_z_step_um
+            stage.feedbackTarget(z + dz)
+            stage.feedbackTarget(z - dz)
+            self.seeds.append((*self.site, z, offset))
+            self.probes.append([(offset, z)])
+            self.move(*self.site, z - dz, "minus")
+            return
+
+        timestamp = state.get("sample_started_at", -math.inf)
+        offset = state.get("two_spot_offset")
+        if (stage.focusIsSuspended() or not state.get("has_new_frame") or
+                not math.isfinite(timestamp) or timestamp <= self.last_reading or
+                time.monotonic() - timestamp > self.cfg.ir_timeout_s or
+                offset is None or not self.hasGoodSignal(dict(state, offset=offset))):
+            return
+        self.last_reading = timestamp
+        self.readings.append(offset)
+        if len(self.readings) < self.cfg.ir_frames:
+            return
+        z = stage.getCurrentPosition()
+        offset = float(np.median(self.readings))
+        if self.phase == "passive":
+            self.checkScanRange(z)
+            self.ready = (*self.site, z, offset)
+            self.ready_scan = stage.encoder_scan.settings
+            self.ready_at = time.monotonic()
+            self.ready_generation = stage.focus_sample_generation
+            self.setLockStatus(True)
+            self.finish()
+            return
+
+        self.probes[-1].append((offset, z))
+        center = self.seeds[-1][2]
+        if self.phase == "minus":
+            self.move(*self.site, center + self.cfg.initialization_z_step_um, "plus")
+        elif self.cross:
+            self.move(*self.cross.popleft(), center, "lock")
+        else:
+            self.model.initialize(self.seeds, self.probes)
+            predicted = self.model.predict(*self.xy, self.lm_target, seed_only=True)
+            if predicted is None:
+                raise ValueError("Five-point fit lacks reliable support at this target")
+            self.move(*self.xy, predicted, "passive")
+
+    def beginMovie(self, settings):
+        self.rows, self.last_sample = [], None
+        self.movie = None
+        if self.ready is not None and settings.isTCPRequest() and settings.isSaved():
+            self.movie = self.ready
+            self.movie_target = self.lm_target
+        self.ready = None
+
+    def handleNewFrame(self, frame):
+        if self.movie is None:
+            return
+        state = self.getQPDState() or {}
+        stamp = state.get("ir_timestamp_ns")
+        received = state.get("ir_received_at")
+        scan = self.stage.encoder_scan
+        sent = getattr(scan, "scan_sent_at", None)
+        offset = state.get("two_spot_offset")
+        if (sent is None or received is None or received < sent or stamp is None or offset is None or
+                stamp == self.last_sample or not state.get("has_new_frame") or
+                not self.hasGoodSignal(dict(state, offset=offset))):
+            return
+        self.last_sample = stamp
+        self.rows.append((int(stamp), offset))
+
+    def completeMovie(self, settings, count):
+        point, self.movie = self.movie, None
+        self.setLockStatus(False)
+        if point is None or not settings.isFixedLength() or count != settings.getFilmLength():
+            return None
+        scan = self.stage.encoder_scan.settings
+        speed = -1000. * scan.speed_mm_per_s
+        residual = self.model.residual(self.movie_target, point[3])
+        return self.model.commit(point, residual, self.rows, speed,
+                                 scan.travel_distance_um / abs(speed))

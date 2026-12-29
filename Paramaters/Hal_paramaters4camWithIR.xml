@@ -628,10 +628,34 @@
             <configuration>
                 <ir_laser type="string">none_irlaser</ir_laser>
                 <ir_power type="int">10</ir_power>
-                <lock_modes type="string">BracketedCalibratedZLockMode,CalibratedZLockMode,MotorizedZLockMode,NoLockMode,MotorizedZCalibrationMode</lock_modes>
+                <lock_modes type="string">PredictiveZLockMode,BracketedCalibratedZLockMode,CalibratedZLockMode,MotorizedZLockMode,NoLockMode,MotorizedZCalibrationMode</lock_modes>
                 <qpd type="string">uc480_camera</qpd>
 				<z_stage type="string">tiger_controller.z_stage</z_stage>
                 <parameters>
+                    <!-- Predictive Z only. XY and HAL Z are in microns. -->
+                    <predictive_z>
+                        <surface_history_size type="int">50</surface_history_size>
+                        <surface_radius_um type="float">3000.0</surface_radius_um>
+                        <surface_min_neighbors type="int">10</surface_min_neighbors>
+                        <surface_fit_order type="int">1</surface_fit_order>
+                        <distance_sigma_um type="float">500.0</distance_sigma_um>
+                        <initialization_radius_um type="float">300.0</initialization_radius_um>
+                        <initialization_z_step_um type="float">3.0</initialization_z_step_um>
+                        <calibration_history_size type="int">100</calibration_history_size>
+                        <calibration_fit_order type="int">3</calibration_fit_order>
+                        <calibration_update_interval type="int">1</calibration_update_interval>
+                        <calibration_min_frames type="int">10</calibration_min_frames>
+                        <calibration_max_gap_ms type="float">150.0</calibration_max_gap_ms>
+                        <calibration_trim_fraction type="float">0.15</calibration_trim_fraction>
+                        <calibration_min_r2 type="float">0.9</calibration_min_r2>
+                        <ir_frames type="int">3</ir_frames>
+                        <ir_timeout_s type="float">2.0</ir_timeout_s>
+                        <initialization_timeout_s type="float">10.0</initialization_timeout_s>
+                        <warning_window type="int">5</warning_window>
+                        <warning_same_sign type="int">4</warning_same_sign>
+                        <warning_threshold_um type="float">3.0</warning_threshold_um>
+                        <warning_cooldown_fovs type="int">20</warning_cooldown_fovs>
+                    </predictive_z>
                     <calibration_scan>
                         <zmin type="float">-100.0</zmin>
                         <zmax type="float">40.0</zmax>

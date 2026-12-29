@@ -18,6 +18,7 @@ import storm_control.hal4000.halLib.halModule as halModule
 import storm_control.hal4000.focusLock.lockControl as lockControl
 import storm_control.hal4000.focusLock.lockDisplay as lockDisplay
 import storm_control.hal4000.focusLock.lockModes as lockModes
+from storm_control.hal4000.focusLock.predictiveMode import PredictiveZLockMode
 
 # UI.
 import storm_control.hal4000.qtdesigner.focuslock_ui as focuslockUi
@@ -65,7 +66,8 @@ class FocusLockView(halDialog.HalDialog):
         lockModes.LockedMixin.addParameters(self.parameters)
         lockModes.ScanMixin.addParameters(self.parameters)
         for mode_class_name in configuration.get("lock_modes").split(","):
-            a_class = getattr(lockModes, mode_class_name.strip())
+            a_class = (PredictiveZLockMode if mode_class_name.strip() == "PredictiveZLockMode"
+                       else getattr(lockModes, mode_class_name.strip()))
             a_object = a_class(parameters = self.parameters,
                                parent = self)
             self.ui.modeComboBox.addItem(a_object.getName())
@@ -322,6 +324,8 @@ class FocusLock(halModule.HalModule):
     def cleanUp(self, qt_settings):
         if isinstance(self.control.lock_mode, lockModes.MotorizedZCalibrationMode):
             self.control.lock_mode.cancelCalibration(notify=False)
+        if isinstance(self.control.lock_mode, PredictiveZLockMode):
+            self.control.lock_mode.resetRun()
         self.view.cleanUp(qt_settings)
 
     def handleControlMessage(self, message):
@@ -341,6 +345,8 @@ class FocusLock(halModule.HalModule):
                 self.control.setTimingFunctionality(message.getData()["properties"]["functionality"])
             elif message.sourceIs("tcp_control") and not message.getData()["properties"]["connected"]:
                 self.control.cancelFocusCheck()
+                if isinstance(self.control.lock_mode, PredictiveZLockMode):
+                    self.control.lock_mode.resetRun()
 
         elif message.isType("configure1"):
             self.sendMessage(halMessage.HalMessage(m_type = "add to menu",
@@ -353,7 +359,8 @@ class FocusLock(halModule.HalModule):
             # Tell other modules the names of the various functionalities related to the
             # focus lock.
             self.sendMessage(halMessage.HalMessage(m_type = "configuration",
-                                                   data = {"properties" : {"ir laser functionality name" : self.configuration.get("ir_laser"),
+                                                   data = {"properties" : {"predictive guard": self.control.predictiveGuard,
+                                                                           "ir laser functionality name" : self.configuration.get("ir_laser"),
                                                                            "qpd functionality name" : self.configuration.get("qpd"),
                                                                            "z stage functionality name" : self.configuration.get("z_stage")}}))
 
@@ -435,6 +442,14 @@ class FocusLock(halModule.HalModule):
                                                                                        lock_mode,
                                                                                        lock_sum,
                                                                                        lock_target]}))
+
+            if isinstance(self.control.lock_mode, PredictiveZLockMode):
+                warning = self.control.lock_mode.completeMovie(
+                    message.getData()["film settings"], message.getData()["number frames"])
+                if warning:
+                    field = params.ParameterString(name="predictive_warning", value=warning)
+                    message.addResponse(halMessage.HalMessageResponse(
+                        source=self.module_name, data={"acquisition": [field]}))
 
         elif message.isType("tcp message"):
 

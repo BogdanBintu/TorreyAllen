@@ -1,0 +1,463 @@
+"""Predictive focus tests. No camera, TCP server or physical motion."""
+import math
+import time
+import unittest
+from unittest import mock
+from types import SimpleNamespace
+import numpy as np
+
+from storm_control.hal4000.focusLock import predictiveZ as p
+from storm_control.hal4000.halLib import halMessage
+from storm_control.sc_library import tcpMessage
+from storm_control.test import test_tiger_bracketed_focus_lock as bracket
+from storm_control.test import test_tiger_motorized_focus_lock as motor
+
+
+class ModelTests(unittest.TestCase):
+    @staticmethod
+    def cross(scales, sign=-1):
+        # Different lock heights, common offset and symmetric 3 um probes.
+        target = -6.9488
+        return [np.array([[target, z], [target - sign*.12*s, z-3],
+                          [target + sign*.12*s, z+3]])
+                for s, z in zip(scales, [4., 2., 5., 6., 3.5])]
+
+    def test_one_extreme_site_does_not_overrule_four(self):
+        probes = self.cross([1, 1, 1, 1, 3])
+        self.assertIsNone(p.fit_calibration(probes, [], 3, -1))
+        model = p.Predictor(p.Settings(), -1)
+        model.initialize([], probes)
+        self.assertEqual(len(model.anchors), 4)
+        self.assertFalse(model.curve.covers(-6.9488 + .36))
+        self.assertAlmostEqual(model.curve(-6.9488 + .12) - model.curve(-6.9488), -3.)
+        self.assertTrue(all(p.probe_error(model.curve, g) <= .30 for g in model.anchors))
+
+    def test_quorum_can_update_from_new_scan(self):
+        model = p.Predictor(p.Settings(), 1)
+        model.initialize([], self.cross([1, 1, 1, 5, 10], sign=1))
+        self.assertEqual(len(model.anchors), 3)
+        rows = [(i*33000000, -6.9488 - i*.033*.8) for i in range(30)]
+        model.commit((1, 2, 3, -6.9488), 0., rows, -20., 1.)
+        self.assertEqual(len(model.scans), 1)
+        self.assertAlmostEqual(model.curve(-7.3488) - model.curve(-6.9488), -10., places=5)
+
+    def test_two_sites_are_not_enough_and_old_fit_is_unchanged(self):
+        model = p.Predictor(p.Settings(), -1)
+        model.initialize([], self.cross([1]*5))
+        previous = model.curve
+        for scales in ([1, 1, 0, 0, 2], [1, 1, 0, -1, -1], [.1, .25, 1, 3, 9]):
+            with self.assertRaises(ValueError) as failure:
+                model.initialize([], self.cross(scales))
+            self.assertIn("IR at -/lock/+", str(failure.exception))
+            self.assertIn("C ", str(failure.exception))
+            self.assertIs(model.curve, previous)
+
+    def test_relative_cubic_and_independent_intercepts(self):
+        def f(o):
+            return -22*o + 5*o**2 - 2*o**3
+        def group(offsets, b):
+            return np.column_stack((offsets, f(offsets) + b))
+        anchors = [group(np.array([-.15, 0., .15]), i*100) for i in range(5)]
+        scans = [group(np.linspace(-.04, 1., 18), -i*20) for i in range(30)]
+        c = p.fit_calibration(anchors, scans, 3, -1)
+        self.assertAlmostEqual(c(.8)-c(-.04), f(.8)-f(-.04), places=8)
+        self.assertFalse(c.covers(-1))
+        self.assertIsNone(p.fit_calibration(anchors, scans, 3, 1))
+
+    def test_surface_uses_measured_offset_and_ignores_outlier(self):
+        model = p.Predictor(p.Settings(), -1)
+        model.curve = p.Calibration(0., 1., np.array([0., -10.]))
+        for i in range(-2, 3):
+            for j in range(-2, 3):
+                off = (i+j)*.05
+                model.surface.append((i*200, j*200, 42 + i-j - 10*off, off))
+        model.surface.append((80, 80, 100, 0.))
+        self.assertAlmostEqual(model.predict(100, 100, .1), 41., places=3)
+        self.assertIsNone(model.predict(9000, 100, .1))
+        self.assertIsNone(model.predict(0, 0, 2.))
+        model.surface.clear()
+        for i in range(10):
+            model.surface.append((i*50, 0., 10., 0.))
+        self.assertIsNone(model.predict(10, 10, .1))
+
+    def test_bad_scans(self):
+        rows = [(1000000000000000+i*33000000, -7.+i*.04) for i in range(30)]
+        self.assertIsNotNone(p.scan_group(rows, -20., 1., p.Settings(), -1))
+        for bad in (rows[:5], rows[:10]+rows[17:], rows[::-1], rows[:10]+rows[9:],
+                    [(t, -o) for t, o in rows], rows[:16]):
+            self.assertIsNone(p.scan_group(bad, -20., 1., p.Settings(), -1))
+
+    def test_shared_calibration_survives_compatible_new_cross(self):
+        model = p.Predictor(p.Settings(), -1)
+        probes = [[(-.15, 3.), (0., 0.), (.15, -3.)]] * 5
+        model.initialize([], probes)
+        rows = [(i*33000000, -.1 + i*.033) for i in range(30)]
+        model.commit((0,0,0,0), 0., rows, -20., 1.)
+        model.initialize([], probes)
+        self.assertEqual(len(model.scans), 1)
+        self.assertTrue(model.curve.covers(.5))
+        model.initialize([], [[(o+2, z) for o, z in probes[0]]] * 5)
+        self.assertFalse(model.scans)
+        self.assertFalse(model.curve.covers(.5))
+
+    def test_warnings_and_cooldown(self):
+        model = p.Predictor(p.Settings(), -1)
+        for error in [4., 5., -1., 5.]:
+            self.assertIsNone(model.commit((0,0,0,0), error, [], -20, 1))
+        self.assertIn("Predictive Z", model.commit((0,0,0,0), 5., [], -20, 1))
+        self.assertIsNone(model.commit((0,0,0,0), 5., [], -20, 1))
+
+
+class PredictiveTests(unittest.TestCase):
+    # Reuse the real HAL view, IR simulation and Tiger serial fixture.
+    setup = bracket.BracketedFocusLockTests
+    setUpClass = classmethod(setup.setUpClass.__func__)
+    patch = setup.patch
+    runInPlace = staticmethod(setup.runInPlace)
+    tearDown = setup.tearDown
+    sendReading = setup.sendReading
+    runJob = setup.runJob
+    startFilm = motor.MotorizedFocusLockTests.startFilm
+    stopFilm = motor.MotorizedFocusLockTests.stopFilm
+    cameraMessage = motor.MotorizedFocusLockTests.cameraMessage
+
+    def setUp(self):
+        self.setup.setUp(self)
+        self.stage.mustRun = lambda **job: self.jobs.append(job)
+        self.controller.stage_functionality.move_feedback = True
+        self.controller.encoder_parameters.setv("encoder_scan.enabled", True)
+        self.stage.encoder_scan.apply_settings(motor.replace(self.stage.encoder_scan.settings,
+            enabled=True, combine_focus_return_with_xy=True))
+        self.view.ui.modeComboBox.setCurrentText("Predictive Z")
+        self.mode = self.control.lock_mode
+        self.assertEqual(self.mode.name, "Predictive Z")
+        self.view.ui.lockButton.click()
+        self.assertTrue(self.mode.amLocked())
+
+    def request(self, x=0., y=0., z=45., target=0.):
+        self.request_tcp = tcpMessage.TCPMessage(message_type="Move Stage",
+            message_data=dict(stage_x=x, stage_y=y, stage_z=z, lock_target=target))
+        self.msg = halMessage.HalMessage(m_type="tcp message", data={"tcp message": self.request_tcp})
+        self.controller.tcpMessage(self.msg)
+
+    def drive(self):
+        for _ in range(300):
+            self.app.processEvents()
+            if self.mode.message is None:
+                break
+            if self.jobs:
+                self.runJob()
+            self.sendReading()
+        self.assertFalse(self.request_tcp.hasError(), self.request_tcp.getErrorMessage())
+        self.assertEqual(self.msg.getRefCount(), 0)
+        self.assertTrue(self.mode.isGoodLock())
+
+    def test_seed_then_passive_deferred_move(self):
+        self.request()
+        self.drive()
+        self.assertEqual(len(self.mode.model.anchors), 5)
+        self.assertEqual([s[:2] for s in self.mode.model.seeds],
+                         [(-300,0),(0,-300),(300,0),(0,300),(0,0)])
+        self.assertAlmostEqual(self.mode.ready[2], 46.)
+        self.assertTrue(all(abs(g[-1,1]-g[0,1]-6.) < .01 for g in self.mode.model.anchors))
+        self.assertNotIn("2SCAN", self.fake.commands)
+        self.assertIsNone(self.control.predictiveGuard())
+        self.startFilm(tcp_request=True, followed_by_xy_move=True, film_length=40)
+        self.assertFalse(self.controller.encoder_reuse_setup)
+        self.mode.beginMovie(self.settings)
+        self.cameraMessage(True)
+        self.cameraMessage(False)
+        self.stopFilm()
+        self.mode.completeMovie(self.settings, 40)
+        self.assertEqual(len(self.mode.model.surface), 1)
+        self.assertTrue(self.controller.encoder_focus_return_pending)
+        self.fake.commands.clear()
+        self.request(200, 0, 83, .1)
+        self.drive()
+        self.assertAlmostEqual(self.mode.ready[2], 47.)
+        self.assertEqual(len([c for c in self.fake.commands if c.startswith("M Z=")]), 1)
+        for i in range(10):
+            self.sendReading(offset=3.)
+        self.assertEqual(self.jobs, [])
+        self.assertFalse(self.controller.encoder_focus_return_pending)
+
+    def test_moved_xy_or_range_violation(self):
+        self.request()
+        self.drive()
+        self.controller.stage_functionality.pos_dict["x"] += 50.
+        self.assertIsNotNone(self.control.predictiveGuard())
+        from storm_control.sc_hardware.appliedScientificInstrumentation import tiger
+        with self.assertRaises(tiger.TigerMoveError):
+            self.mode.checkScanRange(-249.)
+
+    def simulateCross(self, scales):
+        target = -6.9488
+        self.request(x=-10316.63, y=1723.34, z=20.3, target=target)
+        for _ in range(300):
+            self.app.processEvents()
+            if self.mode.message is None:
+                break
+            if self.jobs:
+                self.runJob()
+            factor = scales[4-len(self.mode.cross)] if self.mode.phase in ("minus", "plus") else 1.
+            self.sendReading(offset=target + .1 * factor * (self.stage.getCurrentPosition()-3.5))
+        self.assertEqual(self.msg.getRefCount(), 0)
+        self.assertNotIn("2SCAN", self.fake.commands)
+
+    def test_cross_recovers_without_extra_motion(self):
+        self.simulateCross([1, 1, 1, 1, 3])
+        self.assertFalse(self.request_tcp.hasError(), self.request_tcp.getErrorMessage())
+        self.assertEqual(len(self.mode.model.seeds), 5)
+        self.assertEqual(len(self.mode.model.anchors), 4)
+        self.assertAlmostEqual(self.mode.ready[2], 3.5, places=3)
+        self.assertEqual(sum(c.startswith("M X=") for c in self.fake.commands), 16)
+
+    def test_inconsistent_cross_stops_with_probe_details(self):
+        self.simulateCross([.1, .25, 1, 3, 9])
+        error = self.request_tcp.getErrorMessage()
+        self.assertTrue(self.request_tcp.hasError())
+        self.assertIn("Median slope test", error)
+        self.assertIn("cross 5/5, plus", error)
+        self.assertIn("Z 6.500", error)
+        self.assertIn("span 6.00", error)
+        self.assertIsNotNone(self.control.predictiveGuard())
+        self.assertIsNone(self.mode.ready)
+
+    def simulateReadbackChange(self, delta):
+        self.app.processEvents()
+        self.assertEqual(self.mode.phase, "lock")
+        for _ in range(10):
+            if self.jobs:
+                break
+            self.sendReading()
+        self.assertEqual(len(self.jobs), 1)
+        self.fake.z_units -= delta / self.fake.unit_to_um
+        self.fake.commands.clear()
+        self.runJob()
+        self.assertFalse(any(c.startswith("M ") for c in self.fake.commands))
+        self.sendReading(timestamp=self.stage.focus_sample_after - .01)
+
+    def test_cross_reacquires_after_small_z_change(self):
+        self.focus_z = 25.2
+        self.ir_response = lambda z: -7.0663 + .1 * (z - self.focus_z)
+        self.request(x=-8001.01, y=-1106.86, z=24.2, target=-7.0663)
+        self.simulateReadbackChange(-.1)
+        self.assertFalse(self.request_tcp.hasError(), self.request_tcp.getErrorMessage())
+        self.assertEqual(self.mode.resamples, 1)
+        self.assertFalse(self.mode.samples)
+        self.assertIsNone(self.mode.pending_sample)
+        self.assertIsNone(self.mode.ready)
+        self.assertAlmostEqual(self.stage.getCurrentPosition(), 24.1)
+        for _ in range(self.mode.samples.maxlen - 1):
+            self.sendReading()
+            self.assertFalse(self.jobs)
+        self.drive()
+        self.assertEqual(len(self.mode.model.seeds), 5)
+        self.assertAlmostEqual(self.mode.ready[2], 25.2, places=4)
+        self.assertNotIn("2SCAN", self.fake.commands)
+
+    def test_repeated_readback_drift_stops_at_limit(self):
+        self.request()
+        self.simulateReadbackChange(-.3)
+        self.assertFalse(self.request_tcp.hasError())
+        self.simulateReadbackChange(-.3)
+        self.assertTrue(self.request_tcp.hasError())
+        error = self.request_tcp.getErrorMessage()
+        self.assertIn("Z changed beyond 0.500", error)
+        self.assertIn("cross 1/5, lock", error)
+        self.assertIn("measured 44.400", error)
+        self.assertEqual(self.msg.getRefCount(), 0)
+
+    def test_readback_retry_does_not_extend_timeout(self):
+        self.request()
+        self.app.processEvents()
+        self.mode.timer.start(1500)
+        self.simulateReadbackChange(.5)
+        self.assertTrue(self.mode.timer.isActive())
+        self.assertLess(self.mode.timer.remainingTime(), 2000)
+        self.mode.timeout()
+        self.assertIn("Timed out during lock after 1 Z readback", self.request_tcp.getErrorMessage())
+        self.assertIsNone(self.mode.ready)
+
+    def test_large_z_change_stops_without_correction(self):
+        self.request()
+        self.simulateReadbackChange(.6)
+        self.assertIn("Z changed beyond", self.request_tcp.getErrorMessage())
+        self.assertIsNone(self.mode.ready)
+        self.assertFalse(self.jobs)
+
+    def test_retry_uses_last_correction_as_settled_z(self):
+        self.stage.calibrated_focus_maximum_step = 1.
+        self.request(z=43.)
+        self.app.processEvents()
+        for _ in range(10):
+            self.sendReading()
+            if self.jobs:
+                break
+        self.runJob()
+        self.assertAlmostEqual(self.stage.getCurrentPosition(), 44.)
+        self.simulateReadbackChange(-.1)
+        self.assertEqual(self.mode.resamples, 1)
+        self.drive()
+        self.assertAlmostEqual(self.mode.ready[2], 46.)
+
+    def test_stale_reference_cannot_mask_a_second_stage_change(self):
+        self.request()
+        self.app.processEvents()
+        for _ in range(10):
+            self.sendReading()
+            if self.jobs:
+                break
+        self.fake.z_units += 1.
+        self.runJob()
+        self.stage.invalidateFocusSample()
+        self.sendReading()
+        self.assertIn("Stage or lock state changed", self.request_tcp.getErrorMessage())
+        self.assertIsNone(self.mode.ready)
+
+    def test_cross_distinguishes_xy_and_context_changes(self):
+        self.request()
+        self.app.processEvents()
+        self.controller.stage_functionality.pos_dict["x"] += .6
+        self.sendReading()
+        self.assertIn("XY moving", self.request_tcp.getErrorMessage())
+        self.assertIn("X -299.400", self.request_tcp.getErrorMessage())
+        self.request()
+        self.app.processEvents()
+        self.stage.invalidateFocusSample()
+        self.sendReading()
+        self.assertIn("Stage or lock state changed", self.request_tcp.getErrorMessage())
+
+    def test_correction_error_reports_target(self):
+        self.request()
+        self.app.processEvents()
+        self.fake.fail_prefix = "M Z="
+        for _ in range(10):
+            self.sendReading()
+            if self.jobs:
+                break
+        self.runJob()
+        self.sendReading()
+        self.assertIn("Z correction failed toward 46.000", self.request_tcp.getErrorMessage())
+        self.assertIn("cross 1/5, lock", self.request_tcp.getErrorMessage())
+        self.assertIsNotNone(self.control.predictiveGuard())
+
+    def test_invalid_input_and_test_messages(self):
+        self.request(z=math.nan)
+        self.assertTrue(self.request_tcp.hasError())
+        self.request(target=None)
+        self.assertTrue(self.request_tcp.hasError())
+        self.request(z=300.)
+        self.assertTrue(self.request_tcp.hasError())
+        self.assertFalse(any(c.startswith("M ") for c in self.fake.commands))
+        self.assertIsNotNone(self.control.predictiveGuard())
+
+    def test_cancel_pending_and_timeout(self):
+        self.request()
+        self.mode.resetRun()
+        self.app.processEvents()
+        self.assertTrue(self.request_tcp.hasError())
+        self.assertEqual(self.msg.getRefCount(), 0)
+        self.request()
+        self.app.processEvents()
+        self.mode.timeout()
+        self.assertEqual(self.msg.getRefCount(), 0)
+        self.assertTrue(self.request_tcp.hasError())
+        self.assertIsNone(self.mode.ready)
+
+    def test_stale_field_and_incomplete_film(self):
+        self.request()
+        self.drive()
+        self.mode.ready_at -= 10
+        self.assertIsNotNone(self.control.predictiveGuard())
+        settings = motor.filmSettings.FilmSettings(tcp_request=True, film_length=40)
+        self.mode.beginMovie(settings)
+        self.mode.completeMovie(settings, 35)
+        self.assertFalse(self.mode.model.surface)
+
+    def test_worker_queue_and_far_reinitialization(self):
+        from storm_control.hal4000.halLib.halModule import runWorkerTask
+        from storm_control.sc_hardware.appliedScientificInstrumentation import tigerModule
+        with mock.patch.object(tigerModule.hardwareModule, "runHardwareTask", runWorkerTask):
+            for x in (0., 3000.):
+                self.request(x=x)
+                self.msg.source = SimpleNamespace(module_name="tcp_control")
+                end = time.monotonic() + 6.
+                while self.msg.getRefCount() and time.monotonic() < end:
+                    self.app.processEvents()
+                    if self.jobs:
+                        self.runJob()
+                    self.sendReading()
+                    time.sleep(.002)
+                self.assertEqual(self.msg.getRefCount(), 0)
+                self.assertFalse(self.request_tcp.hasError(), self.request_tcp.getErrorMessage())
+                self.assertEqual(self.mode.model.seeds[-1][:2], (x, 0.))
+
+    def test_recovery_and_motion_failure(self):
+        self.request()
+        self.drive()
+        self.request(x=100.)
+        self.app.processEvents()
+        self.assertEqual(self.mode.phase, "passive")
+        self.mode.timeout()
+        self.assertTrue(self.mode.retried)
+        self.mode.timeout()
+        self.app.processEvents()
+        self.assertEqual(self.mode.phase, "lock")
+        self.drive()
+        self.fake.fail_prefix = "M Z="
+        self.request(x=150.)
+        self.app.processEvents()
+        self.assertTrue(self.request_tcp.hasError())
+        self.assertIsNotNone(self.control.predictiveGuard())
+        self.assertEqual(self.msg.getRefCount(), 0)
+
+    def test_scan_samples_and_check_focus(self):
+        self.request()
+        self.drive()
+        request = tcpMessage.TCPMessage(message_type="Check Focus Lock",
+            message_data={"focus_scan": True})
+        msg = halMessage.HalMessage(m_type="tcp message", data={"tcp message": request})
+        self.assertTrue(self.control.handleTCPMessage(msg))
+        self.assertTrue(request.getResponse("focus_status"))
+        self.assertFalse(self.jobs)
+        settings = motor.filmSettings.FilmSettings(tcp_request=True, film_length=40)
+        self.mode.beginMovie(settings)
+        scan = self.stage.encoder_scan
+        scan.scan_sent_at = time.monotonic()
+        for i in range(30):
+            stamp = int(i * 1e9 / 30)
+            self.mode.handleQPDUpdate(dict(is_good=True, has_new_frame=True, offset=-i/15, two_spot_offset=-i/15,
+                ir_timestamp_ns=stamp, ir_received_at=time.monotonic(), sample_started_at=time.monotonic(), sum=50000.))
+            self.mode.handleNewFrame(None)
+            self.mode.handleNewFrame(None)
+        self.assertEqual(len(self.mode.rows), 30)
+        # A positive stationary slope and negative HAL velocity imply decreasing offsets.
+        scan.settings = motor.replace(scan.settings, step_size_um=.5, fps=40., travel_distance_um=20.)
+        self.mode.completeMovie(settings, 40)
+        self.assertEqual(len(self.mode.model.scans), 1)
+
+    def test_warning_is_minor_and_real_error_wins(self):
+        from storm_control.dave import daveActions
+        from storm_control.hal4000.tcpControl import tcpControl
+        from storm_control.sc_library import parameters
+        from xml.etree import ElementTree
+        movie = daveActions.DATakeMovie()
+        movie.setup(ElementTree.fromstring(
+            "<DATakeMovie><name>test</name><length>40</length></DATakeMovie>"))
+        reply = tcpMessage.TCPMessage.fromJSON(movie.message.toJSON())
+        action = tcpControl.TCPActionTakeMovie(tcp_message=reply)
+        acq = parameters.StormXMLObject()
+        acq.add(parameters.ParameterString(name="predictive_warning", value="Predictive Z deviation"))
+        action.processMessage(halMessage.HalMessage(m_type="film lockout",
+            data={"locked out": False, "acquisition parameters": acq}))
+        warnings, errors = [], []
+        movie.warning_signal.connect(warnings.append)
+        movie.error_signal.connect(errors.append)
+        movie.handleReply(reply)
+        self.assertEqual(warnings, [reply])
+        self.assertTrue(movie.isMinorWarning(reply))
+        reply.setError(True, "write failed")
+        movie.handleReply(reply)
+        self.assertEqual(errors, [reply])
+        self.assertFalse(movie.isMinorWarning(reply))
