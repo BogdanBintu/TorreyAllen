@@ -4,7 +4,7 @@ Predictive Z is an opt-in HAL focus-lock mode for the motorized Tiger stage and 
 
 ## First run
 
-1. With HAL and Dave closed, apply the incremental patch in the TorreyAllen checkout. Start HAL with the updated `Paramaters/Hal_paramaters4camWithIR.xml` or its Bogdan variant. Existing mode order and default selection stay unchanged.
+1. With HAL and Dave closed, apply the incremental patch in the TorreyAllen checkout. Start HAL with the updated `Paramaters/Hal_paramaters4camWithIR.xml` or its Bogdan variant. HAL starts in Predictive Z Image, already locked, if the setup lists it. Otherwise it starts in the first listed mode, unlocked.
 2. Load your usual encoder preset **before** moving. Verify the IR metric, spots and calibration match, and that Bracketed Calibrated Z works with this sample. Predictive Z uses that calibration to acquire the initial reference sites. It needs XY move feedback, the motorized Z lock and encoder scanning enabled.
 3. Start with two or three nearby fields in a region with valid IR signal. Leave at least 300 µm clearance along both XY axes around any potential initialization center. The cross does not consult the Steve mask. Verify the actual travel limits, initial Z estimate, bracketed correction settings and scan range. The ±3 µm probes are additional to any movement needed to acquire the lock.
 4. In HAL's Focus Lock window select **Predictive Z** and click **Lock**. This arms the mode. The first Dave move starts the cross. Use a comma-separated four-column positions file without a header. Supply finite X, Y, approximate HAL Z and desired offset in microns, as saved by Steve. The target spin box in HAL displays nanometers.
@@ -92,7 +92,7 @@ In both Predictive Z modes the movie XML records `prescan_offset` in its `acquis
 
 ## Predictive Z Image
 
-This separate mode (`PredictiveZImageLockMode`) runs Predictive Z and corrects it with the images. It needs `<focus_camera type="string">camera4</focus_camera>` in HAL's `focuslock` configuration, and that camera must be saved. Select **Predictive Z Image** and click **Lock**. The Dave sequence, positions file and initial cross are the same as above. Update and restart both HAL and Dave.
+This separate mode (`PredictiveZImageLockMode`) runs Predictive Z and corrects it with the images. It needs `<focus_camera type="string">camera4</focus_camera>` in HAL's `focuslock` configuration, and that camera must be saved. HAL starts in this mode with the lock on. That does not move Z, the first Dave move does. If the lock stays off, hold the mouse over the **Lock** button for the reason, usually a missing IR calibration file. After you unlock or change modes, select **Predictive Z Image** and click **Lock** again. The Dave sequence, positions file and initial cross are the same as above. Update and restart both HAL and Dave.
 
 - During each saved movie HAL scores every focus camera frame as it arrives, on the raw pixels: subsample, subtract a Gaussian blur, take the std. The scores go to the `focus-std` column of the `.off` file.
 - When the movie ends, `stdsn = stds / max(stds)`. The best frame is the average frame number where `stdsn > peak_fraction`, weighted by `stdsn`. Frames count from 0. The field counts if `min(stdsn) < max_min_std` and no frame is missing.
@@ -115,7 +115,7 @@ If the IR surface has no prediction for a field, or a new cross fails, the run c
 
 Use this Dave button to start, or resume after an error, at a field that you focused by hand. IR does not need to match the positions file.
 
-1. Engage Lock in Predictive Z Image. Find a good Z for the field with HAL's Z controls and stop moving Z.
+1. Check that Predictive Z Image is locked. Find a good Z for the field with HAL's Z controls and stop moving Z.
 2. In Dave, double-click the field's move stage command, then click **Start Verified**.
 
 For that one command Dave sends only X and Y. HAL keeps the current Z and lock target, does not run a cross, and waits for a usable IR reading. It stops with an error if there is none. After the movie, with `reimage` set to True, a field that is more than `reimage_max_frames` off center is repeated with its own measured focus, as below.

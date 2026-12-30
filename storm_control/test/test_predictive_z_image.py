@@ -164,6 +164,49 @@ class ImageModeTests(unittest.TestCase):
         self.stopFilm()
         return self.mode.completeMovie(self.settings, count)
 
+    def test_hal_starts_locked_in_this_mode_without_moving_z(self):
+        for mode in ("Predictive Z Image", "Always On"):
+            self.view.ui.lockButton.setChecked(False)
+            self.view.ui.modeComboBox.setCurrentText(mode)
+            self.view.start()
+            self.assertFalse(self.view.amLocked())
+            self.view.startLocked()
+            self.assertIs(self.control.lock_mode, self.mode)
+            self.assertTrue(self.mode.amLocked())
+            self.assertEqual(self.view.ui.lockButton.text(), "Unlock")
+            z = self.stage.getCurrentPosition()
+            self.fake.commands.clear()
+            for offset in (0., 3., -3.) * 10:
+                self.sendReading(offset=offset)
+            self.assertEqual((self.jobs, self.stage.getCurrentPosition()), ([], z))
+            self.assertFalse([c for c in self.fake.commands if c.startswith(("M ", "R "))])
+        self.request()
+        self.drive()
+
+    def test_hal_starts_unlocked_without_calibration_or_this_mode(self):
+        self.view.ui.lockButton.click()
+        settings = self.view.getParameters().copy()
+        settings.setv("calibrated_z.calibration_points", "")
+        self.view.newParameters(settings)
+        self.view.start()
+        self.view.startLocked()
+        self.assertFalse(self.view.amLocked() or self.mode.amLocked())
+        self.assertIn("calibration_points", self.view.ui.lockButton.toolTip())
+        self.view.modes.remove(self.mode)
+        self.view.start()
+        self.view.startLocked()
+        self.assertEqual(self.view.ui.modeComboBox.currentIndex(), 0)
+        self.assertFalse(self.view.amLocked() or self.control.lock_mode.amLocked())
+
+    def test_setup_without_focus_camera_starts(self):
+        for names in (("ir_laser", "qpd", "z_stage"), ("ir_laser", "qpd", "z_stage", "focus_camera")):
+            configuration, sent = parameters.StormXMLObject(), []
+            for name in names:
+                configuration.set(name, "my_" + name)
+            module = SimpleNamespace(configuration=configuration, sendMessage=sent.append)
+            focusLock.FocusLock.processMessage(module, halMessage.HalMessage(m_type="configure2"))
+            self.assertEqual([m.getData()["name"] for m in sent], ["my_" + name for name in names])
+
     def test_requires_camera(self):
         self.mode.focus_camera = None
         self.request()

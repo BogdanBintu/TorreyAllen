@@ -175,7 +175,15 @@ class HalView(QtWidgets.QMainWindow):
         self.resize(qt_settings.value(self.module_name + ".size", self.size()))
         self.xml_directory = str(qt_settings.value(self.module_name + ".xml_directory",
                                                    self.film_directory))
-        
+
+        # Start in the working directory of the last session, if it still exists.
+        self.qt_settings = qt_settings
+        last_directory = str(qt_settings.value(self.module_name + ".film_directory", ""))
+        if os.path.isdir(last_directory):
+            self.film_directory = last_directory
+        elif last_directory:
+            print(">> The last working directory", last_directory, "was not found, using", self.film_directory)
+
         # ui signals
         self.ui.actionDirectory.triggered.connect(self.handleDirectory)
         self.ui.actionSettings.triggered.connect(self.handleSettings)
@@ -296,9 +304,8 @@ class HalView(QtWidgets.QMainWindow):
                                                                    self.film_directory,
                                                                    QtWidgets.QFileDialog.ShowDirsOnly)
         if new_directory and os.path.exists(new_directory):
-            self.film_directory = new_directory
             self.guiMessage.emit(halMessage.HalMessage(m_type = "change directory",
-                                                       data = {"directory" : self.film_directory}))
+                                                       data = {"directory" : new_directory}))
 
     def handleMenuMessage(self, item_data):
         self.guiMessage.emit(halMessage.HalMessage(m_type = "show",
@@ -330,6 +337,10 @@ class HalView(QtWidgets.QMainWindow):
                                                    sync = True))
 
     def setFilmDirectory(self, film_directory):
+        if film_directory != self.film_directory:
+            # Save it now, cleanUp() does not run if HAL crashes.
+            self.qt_settings.setValue(self.module_name + ".film_directory", film_directory)
+            self.qt_settings.sync()
         self.film_directory = film_directory
 
     def startFilm(self, film_settings):

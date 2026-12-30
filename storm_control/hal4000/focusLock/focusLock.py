@@ -290,12 +290,26 @@ class FocusLockView(halDialog.HalDialog):
         This is called when the module receives the 'start' message. At this point
         all the functionalities should have been found (if available). We create a
         mode combo box event so that the initial LockMode() is sent to LockControl().
+
+        The initial mode is Predictive Z Image, or the first mode without it.
         """
         if self.isEnabled():
-            if (self.ui.modeComboBox.currentIndex() != 0):
-                self.ui.modeComboBox.setCurrentIndex(0)
+            index = next((i for i, mode in enumerate(self.modes)
+                          if isinstance(mode, PredictiveZImageLockMode)), 0)
+            if (self.ui.modeComboBox.currentIndex() != index):
+                self.ui.modeComboBox.setCurrentIndex(index)
             else:
-                self.handleModeComboBox(0)
+                self.handleModeComboBox(index)
+
+    def startLocked(self):
+        """
+        Engage Predictive Z Image without a click. Unlike the other modes it
+        does not move Z until Dave asks for a position. LockControl must have
+        been started. The button is disabled without a valid calibration.
+        """
+        if (isinstance(self.current_mode, PredictiveZImageLockMode) and
+                self.ui.lockButton.isEnabled() and not self.amLocked()):
+            self.ui.lockButton.click()
 
         
 class FocusLock(halModule.HalModule):
@@ -385,10 +399,9 @@ class FocusLock(halModule.HalModule):
                                                            "extra data" : "z_stage"}))
 
             # The camera whose images measure focus for Predictive Z Image.
-            focus_camera = self.configuration.get("focus_camera", None)
-            if focus_camera is not None:
+            if self.configuration.has("focus_camera"):
                 self.sendMessage(halMessage.HalMessage(m_type = "get functionality",
-                                                       data = {"name" : focus_camera,
+                                                       data = {"name" : self.configuration.get("focus_camera"),
                                                                "extra data" : "focus_camera"}))
 
         elif message.isType("film lockout"):
@@ -412,6 +425,7 @@ class FocusLock(halModule.HalModule):
         elif message.isType("start"):
             self.view.start()
             self.control.start()
+            self.view.startLocked()
             if message.getData()["show_gui"]:
                 self.view.showIfVisible()
 

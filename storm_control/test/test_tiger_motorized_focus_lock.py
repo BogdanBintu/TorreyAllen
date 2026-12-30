@@ -95,6 +95,7 @@ class MotorizedFocusLockTests(unittest.TestCase):
         self.control.working = True
         self.fake.commands.clear()
         self.view.start()
+        self.view.ui.modeComboBox.setCurrentText("Always On")
         self.mode = self.control.lock_mode
 
     def tearDown(self):
