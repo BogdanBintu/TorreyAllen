@@ -126,11 +126,14 @@ class ImagePredictor(predictiveZ.Predictor):
     # of the scatter of single fields. It grows quickly with extrapolation.
     MAX_LEVERAGE = 4.
     MAX_LEVERAGE_IR_FAILED = 25.
+    # After Start Verified, how far to reuse the Z of a single field.
+    NEAREST_MAX_UM = 800.
 
     def __init__(self, cfg, sign, image_cfg):
         super().__init__(cfg, sign)
         self.image_cfg = image_cfg
         self.focus = []  # All fields that count, latest last, each XY once.
+        self.verified = None  # (x, y, z) of a field that the user focused.
         self.plan = None
         self.expected_shift = 0.
 
@@ -145,6 +148,8 @@ class ImagePredictor(predictiveZ.Predictor):
         return self.tangentHeight(offset)
 
     def residual(self, target, observed):
+        if self.curve is None:
+            return math.nan  # Start Verified runs without a cross.
         # An image-driven field is away from the target offset on purpose.
         return super().residual(target, observed) + self.expected_shift
 
@@ -224,10 +229,24 @@ class ImagePredictor(predictiveZ.Predictor):
         z, count = self.imageHeight(x, y)
         if z is not None:
             return Plan(z, math.nan, "image, no IR prediction", count)
+        z = self.nearestHeight(x, y)
+        if z is not None:
+            return Plan(z, math.nan, "nearest valid field", 1)
         z = self.fitAll(x, y, 1, limit) if ir_failed else None
         if z is not None:
             return Plan(z, math.nan, "plane fit of valid fields", len(self.focus))
         return None
+
+    def nearestHeight(self, x, y):
+        """Until enough fields count after Start Verified, keep the nearest Z."""
+        if self.verified is None:
+            return None
+        fields = [self.verified] + [f[:3] for f in self.focus]
+        # Of two equally near fields the later one wins: a measured focus
+        # replaces the Z that the user set for the same field.
+        distance, _, z = min((math.hypot(fx - x, fy - y), -i, fz)
+                             for i, (fx, fy, fz) in enumerate(fields))
+        return z if distance <= self.NEAREST_MAX_UM else None
 
     def rescanHeight(self, x, y, ir):
         """Z for a field that has no usable image focus, from the fields that do.

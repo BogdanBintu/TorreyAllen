@@ -916,6 +916,9 @@ class DAFindSum(DaveAction):
 #
 class DAMoveStage(DaveAction):
 
+    # Set by Dave's Start Verified button for the next start() only.
+    verified_start = False
+
     ## __init__
     #
     # @param tcp_client A tcp communications object.
@@ -960,6 +963,28 @@ class DAMoveStage(DaveAction):
         if self.lock_target is not None:
             text += " with focus lock target " + str(self.lock_target)
         return text
+
+    ## start
+    #
+    # After Start Verified, send only the XY position. HAL keeps the current Z
+    # and focus lock target.
+    #
+    # @param tcp_client The TCP client to use for communication.
+    # @param test_mode Send the command in test mode.
+    #
+    def start(self, tcp_client, test_mode):
+        if not self.verified_start or test_mode:
+            DaveAction.start(self, tcp_client, test_mode)
+            return
+        self.tcp_client = tcp_client
+        self.message.setTestMode(False)
+        message = tcpMessage.TCPMessage(message_type = "Move Stage",
+                                        message_data = {"stage_x" : self.stage_x,
+                                                        "stage_y" : self.stage_y,
+                                                        "verified_start" : True})
+        message.message_id = self.message.getID()
+        self.tcp_client.messageReceived.connect(self.handleReply)
+        self.tcp_client.sendMessage(message)
 
     ## setup
     #

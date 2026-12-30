@@ -396,6 +396,16 @@
            </widget>
           </item>
           <item>
+           <widget class="QPushButton" name="startVerifiedButton">
+            <property name="toolTip">
+             <string>Start at the selected move command. Move only XY and keep the current Z.</string>
+            </property>
+            <property name="text">
+             <string>Start Verified</string>
+            </property>
+           </widget>
+          </item>
+          <item>
            <widget class="QPushButton" name="abortButton">
             <property name="text">
              <string>Abort</string>

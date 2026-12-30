@@ -29,6 +29,7 @@ import storm_control.sc_library.hdebug as hdebug
 from storm_control.sc_library import acquisitionTiming
 
 # General
+import storm_control.dave.daveActions as daveActions
 import storm_control.dave.notifications as notifications
 import storm_control.dave.sequenceGenerator as sequenceGenerator
 import storm_control.dave.sequenceViewer as sequenceViewer
@@ -257,6 +258,7 @@ class Dave(QtWidgets.QMainWindow):
         self.ui.fromAddressLineEdit.textChanged.connect(self.handleNotifierChange)
         self.ui.fromPasswordLineEdit.textChanged.connect(self.handleNotifierChange)
         self.ui.runButton.clicked.connect(self.handleRunButton)
+        self.ui.startVerifiedButton.clicked.connect(self.handleStartVerifiedButton)
         self.ui.smtpServerLineEdit.textChanged.connect(self.handleNotifierChange)
         self.ui.toAddressLineEdit.textChanged.connect(self.handleNotifierChange)
         self.ui.validateSequenceButton.clicked.connect(self.handleValidateCommandSequence)
@@ -276,7 +278,7 @@ class Dave(QtWidgets.QMainWindow):
         #self.ui.commandTableView.setHeaderHidden(True)
 
         # Set enabled/disabled status
-        self.ui.runButton.setEnabled(False)
+        self.setRunButtonEnabled(False)
         self.ui.abortButton.setEnabled(False)
         self.ui.validateSequenceButton.setEnabled(False)
         
@@ -508,13 +510,13 @@ class Dave(QtWidgets.QMainWindow):
         
         # Handle last command in list.
         if next_command is None:
+            self.running = False
             self.ui.runButton.setText("Start")
-            self.ui.runButton.setEnabled(True)
+            self.setRunButtonEnabled(True)
             self.ui.abortButton.setEnabled(False)
             self.ui.validateSequenceButton.setEnabled(True)
             self.ui.commandSequenceTreeView.resetItemIndex()
             
-            self.running = False
             if self.test_mode:
                 self.sequence_validated = True
                 self.test_mode = False
@@ -623,7 +625,7 @@ class Dave(QtWidgets.QMainWindow):
         print("\7\7") # Provide audible acknowledgement of pause.
 
         # Update run button text and status.
-        self.ui.runButton.setEnabled(True)
+        self.setRunButtonEnabled(True)
         if not self.ui.commandSequenceTreeView.haveNextItem():
             self.ui.runButton.setText("Restart")
         else:
@@ -701,7 +703,7 @@ class Dave(QtWidgets.QMainWindow):
         # Request pause.
         if (self.running):
             self.ui.runButton.setText("Pausing..")
-            self.ui.runButton.setEnabled(False) #Inactivate button until current action is complete
+            self.setRunButtonEnabled(False) #Inactivate button until current action is complete
             self.running = False
 
         # Start
@@ -737,6 +739,7 @@ class Dave(QtWidgets.QMainWindow):
             self.validateAndStartTCP()
             
             self.ui.runButton.setText("Pause")
+            self.ui.startVerifiedButton.setEnabled(False)
             self.ui.abortButton.setEnabled(True)
             self.ui.validateSequenceButton.setEnabled(False)
             self.running = True
@@ -753,6 +756,32 @@ class Dave(QtWidgets.QMainWindow):
     def handleSendTestEmail(self, boolean):
         self.notifier.sendMessage("Notifier Test", "Open the pod bay doors, HAL")
 
+    ## handleStartVerifiedButton
+    #
+    # Start at the selected Move Stage command with the Z that the user has
+    # already focused. Only XY moves for this command. HAL then images the field,
+    # repeats it if it is out of focus, and the run continues as after Start.
+    #
+    # @param boolean Dummy parameter.
+    #
+    @hdebug.debug
+    def handleStartVerifiedButton(self, boolean):
+        if self.running:
+            return
+        item = self.ui.commandSequenceTreeView.getCurrentItem()
+        action = None if item is None else item.getDaveAction()
+        if not isinstance(action, daveActions.DAMoveStage):
+            QtWidgets.QMessageBox.information(self, "Start Verified",
+                                              "Select a move stage command first (double-click it in "
+                                              "the command sequence). Start Verified moves only XY "
+                                              "and keeps the current Z.")
+            return
+        action.verified_start = True
+        try:
+            self.handleRunButton(False)
+        finally:
+            action.verified_start = False
+
     ## handleValidateCommandSequence
     #
     # Start the validation process for a command sequence
@@ -768,7 +797,7 @@ class Dave(QtWidgets.QMainWindow):
             # Configure UI
             self.running = True
             self.test_mode = True
-            self.ui.runButton.setEnabled(False)
+            self.setRunButtonEnabled(False)
             self.ui.abortButton.setEnabled(True)
             self.ui.validateSequenceButton.setEnabled(False)
             self.skip_warning = False
@@ -892,10 +921,18 @@ class Dave(QtWidgets.QMainWindow):
                 self.updateRunStatusDisplay()
                 
                 # Set enabled/disabled status
-                self.ui.runButton.setEnabled(True)
+                self.setRunButtonEnabled(True)
                 self.ui.runButton.setText("Start")
                 self.ui.abortButton.setEnabled(False)
                 self.ui.validateSequenceButton.setEnabled(True)
+
+    ## setRunButtonEnabled
+    #
+    # Both start buttons are available when no run is active.
+    #
+    def setRunButtonEnabled(self, enabled):
+        self.ui.runButton.setEnabled(enabled)
+        self.ui.startVerifiedButton.setEnabled(enabled and not self.running)
 
     ## updateEstimates
     #

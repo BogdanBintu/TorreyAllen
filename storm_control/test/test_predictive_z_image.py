@@ -502,6 +502,98 @@ class ImageModeTests(unittest.TestCase):
         self.assertIn("Timed out during passive", self.request_tcp.getErrorMessage())
         self.assertIsNone(self.mode.ready)
 
+    def startVerified(self, x, y):
+        self.request_tcp = tcpMessage.TCPMessage(message_type="Move Stage",
+            message_data=dict(stage_x=x, stage_y=y, verified_start=True))
+        self.msg = halMessage.HalMessage(m_type="tcp message", data={"tcp message": self.request_tcp})
+        self.controller.tcpMessage(self.msg)
+
+    def zCommands(self):
+        return [c for c in self.fake.commands if c.startswith("M ") and "Z=" in c]
+
+    def test_start_verified_moves_only_xy_then_continues_from_images(self):
+        self.configure(reimage=True, min_neighbors=3)
+        self.view.ui.lockButton.click()
+        self.view.ui.lockButton.click()
+        self.stage.zMoveTo(80.)
+        target = self.mode.getLockTarget()
+        self.fake.commands.clear()
+        self.startVerified(1000., 500.)
+        self.drive()
+        self.assertEqual(self.zCommands(), [])
+        self.assertEqual(sum(c.startswith("M X=") for c in self.fake.commands), 1)
+        self.assertAlmostEqual(self.mode.ready[2], 80., places=2)
+        self.assertAlmostEqual(self.mode.ready[0], 1000., places=1)
+        self.assertEqual(self.mode.getLockTarget(), target)
+        # Eight frames off: repeat with its own focus.
+        self.assertIsNone(self.film(peak(12.)))
+        self.assertEqual(self.mode.movie_fields["z_source"], "verified")
+        move = self.repeat()
+        self.assertAlmostEqual(move["reimage_z"], 84., places=1)
+        self.assertAlmostEqual(self.mode.ready[2], 84., places=1)
+        self.assertIsNone(self.film(peak(20.)))
+        # The next fields have too few neighbors for a fit. No cross, and the Z
+        # and target in the positions file do not matter.
+        self.fake.commands.clear()
+        for i, z in ((1, 84.), (2, 84.)):
+            self.request(1000. + 257. * i, 500., z=20., target=.4)
+            self.drive()
+            self.assertEqual(self.mode.model.plan.source, "nearest valid field")
+            self.assertAlmostEqual(self.mode.ready[2], z, places=1)
+            self.assertIsNone(self.film(peak(20.)))
+        self.request(1000. + 257. * 3, 500., z=20., target=.4)
+        self.drive()
+        self.assertEqual(self.mode.model.plan.source, "image, no IR prediction")
+        self.assertEqual(sum(c.startswith("M X=") for c in self.fake.commands), 3)
+
+    def test_start_verified_centered_field_is_not_repeated(self):
+        self.configure(reimage=True)
+        self.view.ui.lockButton.click()
+        self.view.ui.lockButton.click()
+        self.stage.zMoveTo(80.)
+        self.startVerified(0., 0.)
+        self.drive()
+        self.assertIsNone(self.film(peak(16.)))
+        self.assertNotIn("reimage_request", self.mode.movie_fields)
+
+    def test_empty_verified_field_still_sets_the_next_z(self):
+        self.stage.zMoveTo(90.)
+        self.startVerified(0., 0.)
+        self.drive()
+        self.assertIsNone(self.film(peak(10., floor=.8)))
+        self.assertFalse(self.mode.model.focus)
+        self.request(257., 0., z=20.)
+        self.drive()
+        self.assertAlmostEqual(self.mode.ready[2], 90., places=1)
+
+    def test_start_verified_never_moves_z_without_ir(self):
+        self.stage.zMoveTo(80.)
+        self.fake.commands.clear()
+        self.startVerified(1000., 500.)
+        while self.mode.phase != "passive":
+            self.app.processEvents()
+            while self.jobs:
+                self.runJob()
+        self.mode.timeout()
+        self.mode.timeout()
+        self.assertIn("Timed out during passive", self.request_tcp.getErrorMessage())
+        self.assertEqual(self.zCommands(), [])
+
+    def test_start_verified_needs_the_image_mode(self):
+        self.view.ui.lockButton.click()
+        self.view.ui.modeComboBox.setCurrentText("Predictive Z")
+        self.view.ui.lockButton.click()
+        self.startVerified(0., 0.)
+        self.assertIn("requires the Predictive Z Image", self.request_tcp.getErrorMessage())
+
+    def test_nearest_field_limits(self):
+        model = NumericsTests.model(self, min_neighbors=3)
+        model.addFocus(0., 0., 50., 40.)
+        self.assertIsNone(model.nearestHeight(100., 0.))    # Only after Start Verified
+        model.verified = (0., 0., 48.)
+        self.assertEqual(model.nearestHeight(100., 0.), 50.)
+        self.assertIsNone(model.nearestHeight(900., 0.))
+
     def test_fit_order_and_extrapolation(self):
         model = NumericsTests.model(self, min_neighbors=3)
         self.assertIsNone(model.planWithoutIR(0., 0., ir_failed=True))

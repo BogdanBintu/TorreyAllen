@@ -19,6 +19,8 @@ class IRFailure(ValueError):
 class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
     """Use active feedback only while finding each stationary reference."""
     arrived = QtCore.pyqtSignal(object, object)
+    supports_verified_start = False
+    keep_z = False  # Move only XY.
     movie_fields = {}  # Extra acquisition values for the last movie's XML.
 
     def __init__(self, **kwds):
@@ -111,6 +113,9 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
             tcp.setError(True, "Predictive Z is busy.")
             return
         self.ready = None
+        if tcp.getData("verified_start") and not self.supports_verified_start:
+            tcp.setError(True, "Start Verified requires the Predictive Z Image lock mode.")
+            return
         if not self.amLocked() or self.calibration is None:
             tcp.setError(True, "Engage Lock in Predictive Z before running Dave.")
             return
@@ -166,7 +171,7 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
         self.resetRefinement()
         self.next_phase = phase
         self.destination = (x, y, z)
-        self.controller.moveForPrediction(self.message, x, y, z, self.arrived)
+        self.controller.moveForPrediction(self.message, x, y, math.nan if self.keep_z else z, self.arrived)
 
     def onArrival(self, message, pos):
         if self.message is not message:
@@ -175,7 +180,7 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
             self.finish(message.getData()["tcp message"].getErrorMessage() or "XYZ move failed")
             return
         self.site = pos["x"], pos["y"]
-        self.settled_z = -pos["z"]
+        self.settled_z = self.stage.getCurrentPosition() if self.keep_z else -pos["z"]
         self.resamples = 0
         self.phase = self.next_phase
         self.readings = []
@@ -584,6 +589,7 @@ class PredictiveZImageLockMode(PredictiveZLockMode):
     LockControl supplies focus_camera, and one focus_metric for each saved movie.
     """
     FROM_VALID = "reimage from valid fields"
+    supports_verified_start = True
 
     def __init__(self, **kwds):
         super().__init__(**kwds)
@@ -622,6 +628,10 @@ class PredictiveZImageLockMode(PredictiveZLockMode):
             return
         if self.message is None and self.movie is None:
             self.ir_error = None
+            self.keep_z = bool(message.getData()["tcp message"].getData("verified_start"))
+            if self.keep_z:
+                # Ignore the positions file. Z and the lock target stay as they are.
+                target, file_z = self.lm_target, self.stage.getCurrentPosition()
         super().prepare(controller, message, target, file_z)
 
     def irFailed(self, error):
@@ -655,6 +665,14 @@ class PredictiveZImageLockMode(PredictiveZLockMode):
                 self.ir_error, z, error))
 
     def predictZ(self, tcp, x, y, target):
+        if self.keep_z:
+            # Start a new map from the field that the user focused.
+            self.attempt = 0
+            self.recovered = True   # Never move Z for a cross here.
+            self.model = self.makeModel(self.model.sign)
+            self.model.verified = x, y, self.file_z
+            self.model.plan = imageFocus.Plan(self.file_z, math.nan, "verified")
+            return self.file_z
         z = super().predictZ(tcp, x, y, target)
         self.attempt = int(tcp.getData("reimage_attempt", 0))
         if self.attempt:

@@ -107,6 +107,17 @@ If the IR surface has no prediction for a field, or a new cross fails, the run c
 - `max_ir_difference_um` does not apply to these fields, as there is no IR prediction to compare. The Z limits do.
 - HAL still stops if there is no IR signal at the final Z, or if the stage reports an error.
 
+### Start Verified
+
+Use this Dave button to start, or resume after an error, at a field that you focused by hand. IR does not need to match the positions file.
+
+1. Engage Lock in Predictive Z Image. Find a good Z for the field with HAL's Z controls and stop moving Z.
+2. In Dave, double-click the field's move stage command, then click **Start Verified**.
+
+For that one command Dave sends only X and Y. HAL keeps the current Z and lock target, does not run a cross, and waits for a usable IR reading. It stops with an error if there is none. After the movie, with `reimage` set to True, a field that is more than `reimage_max_frames` off center is repeated with its own measured focus, as below.
+
+HAL starts a new map at this field and discards earlier ones. Until `min_neighbors` fields count, the next fields within 800 um use the Z of the nearest field that counts, or the Z that you set. Then the nearby plane and later the quadratic take over. Beyond that distance HAL runs a cross as usual. Without a cross there is no IR surface, so `max_ir_difference_um` has nothing to check. The XML records `z_source` as verified and nearest valid field.
+
 With `reimage` set to True, a field that counts and whose best frame is more than `reimage_max_frames` from `center_frame` is repeated immediately, up to `reimage_max_attempts` times. Its own measured error sets the new Z. A field that does not count (`min(stdsn) >= max_min_std`) has no usable focus of its own, so the other fields set its new Z: the plane through the nearby image heights or, with fewer than `min_neighbors` of them, the quadratic through all fields that count or, if that is not possible, the IR prediction plus the median image-IR difference of all fields that count so far. HAL repeats it only if that Z is more than `reimage_max_frames` steps from the Z already used, because the same Z would give the same images. A field that is empty at the right Z is therefore not repeated. `max_ir_difference_um` does not apply to this repeat, nor to a correction of it by its own focus. The Z limits do.
 
 For every repeat Dave moves, takes the movie again and lists a minor warning. The earlier files move to `reimaged/try1` (then `try2`) in the movie folder, so the original name always holds the last attempt. If they cannot be moved, for example because a copy is running, the first movie stays and the run continues. HAL does not repeat a field if the new Z breaks the Z limits or, for a field that counts, `max_ir_difference_um`. Every repeat exposes the field again and uses the disk space of a full movie.
