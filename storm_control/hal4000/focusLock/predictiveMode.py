@@ -598,8 +598,11 @@ class PredictiveZImageLockMode(PredictiveZLockMode):
         self.attempt = self.movie_attempt = 0
         self.ir_error = self.movie_ir_error = None  # Why this field was placed without IR.
         if not self.parameters.has("predictive_z_image"):
-            section = self.parameters.addSubSection("predictive_z_image")
-            for key, default in vars(imageFocus.ImageSettings()).items():
+            self.parameters.addSubSection("predictive_z_image")
+        section = self.parameters.get("predictive_z_image")
+        for key, default in vars(imageFocus.ImageSettings()).items():
+            # An older setup file lacks the newer settings.
+            if not section.has(key):
                 cls = (params.ParameterSetBoolean if isinstance(default, bool) else
                        params.ParameterInt if isinstance(default, int) else params.ParameterFloat)
                 section.add(cls(name=key, value=default, description=key.replace("_", " ")))

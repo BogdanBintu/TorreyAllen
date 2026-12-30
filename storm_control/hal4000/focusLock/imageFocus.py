@@ -24,6 +24,7 @@ class ImageSettings:
     center_frame: float = 20.
     min_neighbors: int = 4
     radius_um: float = 1500.
+    quadratic_sigma_um: float = 1500.
     max_ir_difference_um: float = 15.
     reimage: bool = False
     reimage_max_frames: float = 5.
@@ -126,6 +127,10 @@ class ImagePredictor(predictiveZ.Predictor):
     # of the scatter of single fields. It grows quickly with extrapolation.
     MAX_LEVERAGE = 4.
     MAX_LEVERAGE_IR_FAILED = 25.
+    # Fields within this many distance_sigma_um support the nearby plane.
+    NEAR_SIGMAS = 2.
+    # A field repeated after more than this many others starts a new pass.
+    NEW_PASS_FIELDS = 5
     # After Start Verified, how far to reuse the Z of a single field.
     NEAREST_MAX_UM = 800.
 
@@ -133,6 +138,7 @@ class ImagePredictor(predictiveZ.Predictor):
         super().__init__(cfg, sign)
         self.image_cfg = image_cfg
         self.focus = []  # All fields that count, latest last, each XY once.
+        self.fresh = 0   # How many of them belong to the current pass over the sample.
         self.verified = None  # (x, y, z) of a field that the user focused.
         self.plan = None
         self.expected_shift = 0.
@@ -156,8 +162,15 @@ class ImagePredictor(predictiveZ.Predictor):
     def addFocus(self, x, y, z, ir):
         """Add a field that counts: its image height, and the IR prediction for it."""
         # A repeated field replaces its older measurement.
-        self.focus = [f for f in self.focus if math.hypot(f[0] - x, f[1] - y) >= 5.]
+        for i in reversed(range(len(self.focus))):
+            if math.hypot(self.focus[i][0] - x, self.focus[i][1] - y) < 5.:
+                if i >= len(self.focus) - self.NEW_PASS_FIELDS:
+                    self.fresh -= i >= len(self.focus) - self.fresh     # Reimaged at once
+                elif i >= len(self.focus) - self.fresh:
+                    self.fresh = 0      # Back at a field of this pass
+                del self.focus[i]
         self.focus.append((x, y, z, ir))
+        self.fresh += 1
 
     def predict(self, x, y, target, seed_only=False):
         self.plan = None
@@ -167,22 +180,71 @@ class ImagePredictor(predictiveZ.Predictor):
             if not seed_only:
                 self.plan = self.planWithoutIR(x, y)
             return None if self.plan is None else self.plan.z
-        z, count = self.imageHeight(x, y)
+        z, count, source = self.imageEstimate(x, y)
         if z is None:
             self.plan = Plan(ir, ir, "IR", count)
         elif abs(z - ir) > self.image_cfg.max_ir_difference_um:
             self.plan = Plan(ir, ir, "IR, image estimate {:+.1f} um away".format(z - ir), count)
         else:
-            self.plan = Plan(z, ir, "image", count)
+            self.plan = Plan(z, ir, source, count)
         return self.plan.z
 
-    def imageHeight(self, x, y):
-        """Robust, distance-weighted plane through nearby image heights at (x, y)."""
-        points = [(xx - x, yy - y, z) for xx, yy, z, _ in self.focus[-self.cfg.surface_history_size:]
-                  if math.hypot(xx - x, yy - y) <= self.image_cfg.radius_um]
+    def imageEstimate(self, x, y):
+        """Return (z or None, number of fields, source) from the fields that count.
+
+        The nearby plane needs few fields and is as good as a quadratic where
+        fields are close. Across a gap the curvature of the sample matters.
+        """
+        z, count = self.imageHeight(x, y, self.NEAR_SIGMAS * self.cfg.distance_sigma_um)
+        if z is not None:
+            return z, count, "image"
+        z, count = self.weightedQuadratic(x, y)
+        if z is not None:
+            return z, count, "weighted quadratic fit"
+        z, count = self.imageHeight(x, y)
+        return z, count, "image"
+
+    def nearestFields(self, x, y, radius, needed, limit=None):
+        """Rows (dx, dy, z) of the nearest fields within radius, nearest first.
+
+        Focus can drift between two passes over the sample. Use only fields of
+        the current pass as soon as there are enough of them.
+        """
+        fields = np.asarray(self.focus, dtype=float).reshape(-1, 4)[:, :3] - (x, y, 0.)
+        distance = np.hypot(fields[:, 0], fields[:, 1])
+        inside = distance <= radius
+        fresh = inside & (np.arange(len(fields)) >= len(fields) - self.fresh)
+        if fresh.sum() >= needed:
+            inside = fresh
+        index = np.flatnonzero(inside)
+        return fields[index[np.argsort(distance[index], kind="stable")]][:limit]
+
+    def weightedQuadratic(self, x, y):
+        """Robust quadratic Z(x, y), weighted by distance. Returns (z or None, count)."""
+        sigma = self.image_cfg.quadratic_sigma_um
+        points = self.nearestFields(x, y, 3. * sigma, self.QUADRATIC_MIN_FIELDS)
+        if len(points) < self.QUADRATIC_MIN_FIELDS:
+            return None, len(points)
+        u, v = points[:, :2].T / sigma
+        w = np.exp(-.5 * (u*u + v*v))
+        w /= w.max()
+        a = np.column_stack((np.ones(len(u)), u, v, u*u, u*v, v*v))
+        beta = predictiveZ.robust_fit(a, points[:, 2], w)
+        if beta is None:
+            return None, len(points)
+        # The fit at this field is the sum of gain * z. The sum of gain**2 is the
+        # variance of the prediction in units of the scatter of single fields.
+        gain = w * (a @ np.linalg.inv((a.T * w) @ a)[0])
+        if not gain @ gain <= self.MAX_LEVERAGE:
+            return None, len(points)
+        return float(beta[0]), len(points)
+
+    def imageHeight(self, x, y, radius=None):
+        """Robust, distance-weighted plane through the nearest image heights at (x, y)."""
+        points = self.nearestFields(x, y, min(radius or math.inf, self.image_cfg.radius_um),
+                                    self.image_cfg.min_neighbors, self.cfg.surface_history_size)
         if len(points) < self.image_cfg.min_neighbors:
             return None, len(points)
-        points = np.asarray(points)
         xy, z = points[:, :2] / self.cfg.distance_sigma_um, points[:, 2]
         w = np.exp(-.5 * np.sum(xy**2, axis=1))
         # Fit a slope only along directions that the fields span. With a single
@@ -220,21 +282,20 @@ class ImagePredictor(predictiveZ.Predictor):
         """Predict Z only from the fields that count. None if they do not allow it.
 
         ir_failed: a new cross failed as well. The alternative is to stop the
-        run, so accept a longer extrapolation, and a plane.
+        run, so accept a fit of all fields and a longer extrapolation.
         """
-        limit = self.MAX_LEVERAGE_IR_FAILED if ir_failed else self.MAX_LEVERAGE
-        z = self.fitAll(x, y, 2, limit)
+        z, count, source = self.imageEstimate(x, y)
         if z is not None:
-            return Plan(z, math.nan, "quadratic fit of valid fields", len(self.focus))
-        z, count = self.imageHeight(x, y)
-        if z is not None:
-            return Plan(z, math.nan, "image, no IR prediction", count)
+            return Plan(z, math.nan, source + ", no IR prediction", count)
         z = self.nearestHeight(x, y)
         if z is not None:
             return Plan(z, math.nan, "nearest valid field", 1)
-        z = self.fitAll(x, y, 1, limit) if ir_failed else None
-        if z is not None:
-            return Plan(z, math.nan, "plane fit of valid fields", len(self.focus))
+        if ir_failed:
+            # One surface cannot follow a whole sample. Better than to stop.
+            for order, name in ((2, "quadratic"), (1, "plane")):
+                z = self.fitAll(x, y, order, self.MAX_LEVERAGE_IR_FAILED)
+                if z is not None:
+                    return Plan(z, math.nan, name + " fit of all valid fields", len(self.focus))
         return None
 
     def nearestHeight(self, x, y):
@@ -251,13 +312,10 @@ class ImagePredictor(predictiveZ.Predictor):
     def rescanHeight(self, x, y, ir):
         """Z for a field that has no usable image focus, from the fields that do.
 
-        Prefer the nearby image heights, then the quadratic fit of all fields
-        that count. Without enough of them, correct the IR prediction by the
-        median image-IR difference.
+        Prefer the image estimate. Without enough fields for that, correct the
+        IR prediction by the median image-IR difference.
         """
-        z, _ = self.imageHeight(x, y)
-        if z is None:
-            z = self.fitAll(x, y, 2, self.MAX_LEVERAGE)
+        z, _, _ = self.imageEstimate(x, y)
         if z is None:
             shifts = [f[2] - f[3] for f in self.focus if math.isfinite(f[3])]
             if math.isfinite(ir) and len(shifts) >= self.image_cfg.min_neighbors:

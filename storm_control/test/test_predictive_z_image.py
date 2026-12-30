@@ -404,16 +404,16 @@ class ImageModeTests(unittest.TestCase):
                 model.addFocus(x, y, self.sample(x, y), math.nan)
         return model
 
-    def test_no_ir_prediction_uses_quadratic_fit_without_cross(self):
+    def test_no_ir_prediction_uses_nearby_fields_without_cross(self):
         model = self.imagedRun()
         self.fake.commands.clear()
         self.request(7285., 1285.)
         self.drive()
         self.assertEqual(sum(c.startswith("M X=") for c in self.fake.commands), 1)
-        self.assertEqual(model.plan.source, "quadratic fit of valid fields")
+        self.assertEqual(model.plan.source, "image, no IR prediction")
         self.assertAlmostEqual(self.mode.ready[2], self.sample(7285., 1285.), delta=1.)
         self.assertIsNone(self.film(peak(20.)))
-        self.assertEqual(self.mode.movie_fields["z_source_neighbors"], 26)
+        self.assertEqual(self.mode.movie_fields["z_source_neighbors"], 8)
         # A nan IR prediction must not stop the IR deviation warnings.
         self.assertTrue(all(math.isfinite(e) for e in model.errors))
 
@@ -440,13 +440,13 @@ class ImageModeTests(unittest.TestCase):
         x, y = 7900., 500.
         model.focus = [f for f in model.focus if f[0] > 100.]
         self.assertIsNone(model.fitAll(x, y, 2, model.MAX_LEVERAGE))
-        with mock.patch.object(model, "imageHeight", return_value=(None, 0)):
+        with mock.patch.object(model, "imageEstimate", return_value=(None, 0, "")):
             self.failCross(x, y)
         self.assertFalse(self.request_tcp.hasError(), self.request_tcp.getErrorMessage())
         self.assertAlmostEqual(self.mode.ready[2], self.sample(x, y), delta=1.)
         self.assertTrue(self.mode.isGoodLock())
         warning = self.film(peak(20.))
-        self.assertIn("IR failed, Z from the quadratic fit of valid fields", warning)
+        self.assertIn("IR failed, Z from the quadratic fit of all valid fields", warning)
         self.assertIn("Only 1/5 sites agree", warning)
         # The next field starts without the warning.
         self.request(7900., 700.)
@@ -464,8 +464,7 @@ class ImageModeTests(unittest.TestCase):
 
     def test_lock_timeout_waits_for_last_correction(self):
         model = self.imagedRun()
-        with mock.patch.object(model, "imageHeight", return_value=(None, 0)), \
-             mock.patch.object(model, "MAX_LEVERAGE", 0.):
+        with mock.patch.object(model, "imageEstimate", return_value=(None, 0, "")):
             self.request(7285., 1285.)
             self.app.processEvents()
             while self.jobs:
@@ -593,6 +592,75 @@ class ImageModeTests(unittest.TestCase):
         model.verified = (0., 0., 48.)
         self.assertEqual(model.nearestHeight(100., 0.), 50.)
         self.assertIsNone(model.nearestHeight(900., 0.))
+
+    def test_nearby_fields_beat_a_global_quadratic(self):
+        """A local bump in a large sample, as in the run that repeated every field."""
+        def height(x, y):
+            return .012 * x - 2.e-7 * x * x - 25. * math.exp(-((x - 15000.)**2 + (y - 3000.)**2) / 2.e6)
+        model = NumericsTests.model(self, min_neighbors=3)
+        for i in range(62):
+            for j in range(20):
+                if (i, j) < (58, 12):
+                    model.addFocus(257. * i, 257. * j, height(257. * i, 257. * j), math.nan)
+        x, y = 257. * 58, 257. * 12
+        self.assertGreater(abs(model.fitAll(x, y, 2, 25.) - height(x, y)), 10.)
+        plan = model.planWithoutIR(x, y)
+        self.assertEqual(plan.source, "image, no IR prediction")
+        # The previous column is more than 50 fields ago for a longer column.
+        self.assertLess(abs(plan.z - height(x, y)), 2.5)
+
+    def test_nearest_not_latest_fields_are_used(self):
+        model = NumericsTests.model(self, min_neighbors=3)
+        for x, y in ((-257, 0), (-257, 257), (0, 257)):
+            model.addFocus(x, y, 40., math.nan)
+        for i in range(200):
+            model.addFocus(20000. + 257. * (i % 20), 257. * (i // 20), 90., math.nan)
+        self.assertAlmostEqual(model.planWithoutIR(0., 0.).z, 40.)
+        for i in range(100):
+            model.addFocus(-500. + 10. * i, -900., 40., math.nan)
+        self.assertEqual(model.imageHeight(0., 0.)[1], 50)
+
+    def test_weighted_quadratic_bridges_a_gap(self):
+        def height(x, y):
+            return 1.e-6 * x * x + .01 * y
+        model = NumericsTests.model(self, min_neighbors=3)
+        for i in range(12):
+            for j in range(12):
+                model.addFocus(-257. * i, 257. * j, height(-257. * i, 257. * j), math.nan)
+        for i in range(400):        # Another section does not matter.
+            model.addFocus(60000. + 257. * (i % 20), 257. * (i // 20), -300., math.nan)
+        plan = model.planWithoutIR(1100., 1400.)
+        self.assertEqual(plan.source, "weighted quadratic fit, no IR prediction")
+        self.assertAlmostEqual(plan.z, height(1100., 1400.), delta=.2)
+        self.assertIsNone(model.planWithoutIR(12000., 900.))
+        # A single row does not define a quadratic.
+        row = NumericsTests.model(self, min_neighbors=3)
+        rng = np.random.default_rng(4)
+        for i in range(20):
+            row.addFocus(257. * i, rng.normal(0, .3), 40., math.nan)
+        self.assertIsNone(row.weightedQuadratic(2000., 257.)[0])
+
+    def test_second_pass_does_not_mix_with_drifted_first_pass(self):
+        model = NumericsTests.model(self, min_neighbors=3)
+        sites = [(257. * (i % 6), 257. * (i // 6)) for i in range(36)]
+        for x, y in sites:
+            model.addFocus(x, y, 40., math.nan)
+        model.addFocus(*sites[-1], 40., math.nan)       # Reimaged at once
+        self.assertEqual((len(model.focus), model.fresh), (36, 36))
+        for n, (x, y) in enumerate(sites[:8]):
+            model.addFocus(x, y, 48., math.nan)         # 8 um drift
+            self.assertEqual((len(model.focus), model.fresh), (36, n + 1))
+        self.assertAlmostEqual(model.planWithoutIR(*sites[8]).z, 48.)
+
+    def test_setup_without_the_new_setting(self):
+        from storm_control.hal4000.focusLock import predictiveMode
+        old = self.view.getParameters().copy()
+        del old.get("predictive_z_image").parameters["quadratic_sigma_um"]
+        mode = predictiveMode.PredictiveZImageLockMode.__new__(predictiveMode.PredictiveZImageLockMode)
+        with mock.patch.object(predictiveMode.PredictiveZLockMode, "__init__",
+                               lambda self, **kwds: setattr(self, "parameters", old)):
+            mode.__init__()
+        self.assertEqual(old.get("predictive_z_image.quadratic_sigma_um"), 1500.)
 
     def test_fit_order_and_extrapolation(self):
         model = NumericsTests.model(self, min_neighbors=3)

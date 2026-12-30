@@ -669,7 +669,8 @@
                         <center_frame type="float">20.0</center_frame>
                         <min_neighbors type="int">3</min_neighbors>
                         <radius_um type="float">3000.0</radius_um>
-                        <max_ir_difference_um type="float">30.0</max_ir_difference_um>
+                        <quadratic_sigma_um type="float">1500.0</quadratic_sigma_um>
+                        <max_ir_difference_um type="float">150.0</max_ir_difference_um>
                         <reimage type="boolean">True</reimage>
                         <reimage_max_frames type="float">5.0</reimage_max_frames>
                         <reimage_max_attempts type="int">2</reimage_max_attempts>
