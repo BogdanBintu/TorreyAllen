@@ -139,6 +139,8 @@ class ImageModeTests(unittest.TestCase):
         self.assertEqual(self.mode.name, "Predictive Z Image")
         self.camera = Camera()
         self.control.setFunctionality("focus_camera", self.camera)
+        # The setup file holds the settings of the microscope. Test the defaults.
+        self.configure(**vars(im.ImageSettings()))
         self.view.ui.lockButton.click()
         # Keep the simulated scans inside the simulated Z range.
         self.stage.encoder_scan.apply_settings(motor.replace(
@@ -176,6 +178,7 @@ class ImageModeTests(unittest.TestCase):
         self.assertAlmostEqual(fields["focus_z"], z0 + 5., places=2)
         self.assertTrue(fields["focus_used"])
         self.assertEqual(fields["z_source"], "IR")
+        self.assertEqual(fields["prescan_offset"], self.mode.model.surface[-1][3])
         for x, y in ((200, 0), (0, 200), (200, 200)):
             self.request(x, y)
             self.drive()

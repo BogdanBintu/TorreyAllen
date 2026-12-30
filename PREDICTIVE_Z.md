@@ -86,6 +86,10 @@ The short lock score is the absolute median calibrated Z error plus twice its me
 
 During Predictive Z initialization only, HAL also tests a longer stationary window when the short median is in range and there is no active bracket or correction. Five nonoverlapping blocks each contain the larger of three frames and `bracketed_z.samples_per_position`. All frames must fit within `bracketed_z.sample_timeout_s`. At least 80% of individual errors and all five block medians must be within the same limit. The absolute median of the five medians plus twice their MAD must also fit that limit. This allows more short-term noise when the center is stable. Either check can contribute to the existing consecutive lock confirmations. Signal loss, motion or sample invalidation clears the extra history. The original deadline and probe validation still apply.
 
+## Offset before the scan
+
+In both Predictive Z modes the movie XML records `prescan_offset` in its `acquisition` section. It is the median IR offset (same units as `offset` in the `.off` file) at the settled Z, before the scan moves to its start. It pairs with `stage-z` in the `.off` file. The `lock_target` next to it is the requested offset. Manual movies do not have this value.
+
 ## Predictive Z Image
 
 This separate mode (`PredictiveZImageLockMode`) runs Predictive Z and corrects it with the images. It needs `<focus_camera type="string">camera4</focus_camera>` in HAL's `focuslock` configuration, and that camera must be saved. Select **Predictive Z Image** and click **Lock**. The Dave sequence, positions file and initial cross are the same as above. Update and restart both HAL and Dave.

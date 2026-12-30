@@ -532,8 +532,11 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
     def beginMovie(self, settings):
         self.rows, self.last_sample = [], None
         self.movie = None
+        self.movie_fields = {}
         if self.ready is not None and settings.isTCPRequest() and settings.isSaved():
             self.movie = self.ready
+            # Median IR offset at the settled Z, before the scan moves to its start.
+            self.movie_fields["prescan_offset"] = self.movie[3]
             self.movie_target = self.lm_target
         self.ready = None
 
@@ -618,7 +621,6 @@ class PredictiveZImageLockMode(PredictiveZLockMode):
 
     def beginMovie(self, settings):
         super().beginMovie(settings)
-        self.movie_fields = {}
         self.movie_attempt = self.attempt
         self.movie_plan = None if self.movie is None else self.model.plan
 
@@ -634,8 +636,9 @@ class PredictiveZImageLockMode(PredictiveZLockMode):
 
         cfg = self.image_cfg
         best, lowest = imageFocus.best_focus([metric.value(i) for i in range(count)], cfg)
-        self.movie_fields = fields = {"z_source": plan.source, "z_source_neighbors": plan.neighbors,
-                                      "reimage_attempt": self.movie_attempt}
+        fields = self.movie_fields
+        fields.update(z_source=plan.source, z_source_neighbors=plan.neighbors,
+                      reimage_attempt=self.movie_attempt)
         if best is None:
             warnings.append("No image focus. Frames from the focus camera are missing or blank.")
         elif cfg.center_frame > count - 1:

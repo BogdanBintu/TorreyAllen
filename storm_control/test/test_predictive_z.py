@@ -1,5 +1,7 @@
 """Predictive focus tests. No camera, TCP server or physical motion."""
 import math
+from pathlib import Path
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -8,7 +10,7 @@ import numpy as np
 
 from storm_control.hal4000.focusLock import predictiveZ as p
 from storm_control.hal4000.halLib import halMessage
-from storm_control.sc_library import tcpMessage
+from storm_control.sc_library import parameters, tcpMessage
 from storm_control.test import test_tiger_bracketed_focus_lock as bracket
 from storm_control.test import test_tiger_motorized_focus_lock as motor
 
@@ -650,6 +652,35 @@ class PredictiveTests(unittest.TestCase):
         self.assertEqual(self.msg.getRefCount(), 0)
         self.assertTrue(self.request_tcp.hasError())
         self.assertIsNone(self.mode.ready)
+
+    def test_measured_offset_before_scan_is_saved(self):
+        from storm_control.hal4000.focusLock import focusLock
+        module = focusLock.FocusLock.__new__(focusLock.FocusLock)
+        module.module_name, module.control, module.view = "focuslock", self.control, self.view
+        def save(tcp_request):
+            """Film through the focuslock module, and read the values back from XML."""
+            self.request(target=.1)
+            self.drive()
+            x, y, z, _ = self.mode.ready
+            self.mode.ready = x, y, z, -7.0123
+            settings = motor.filmSettings.FilmSettings(tcp_request=tcp_request, film_length=40)
+            self.mode.beginMovie(settings)
+            message = halMessage.HalMessage(m_type="stop film", data={"film settings": settings,
+                                                                      "number frames": 40})
+            module.processMessage(message)
+            saved = parameters.StormXMLObject()
+            for response in message.getResponses():
+                for field in response.getData().get("acquisition", []):
+                    saved.add(field)
+            with tempfile.TemporaryDirectory() as folder:
+                path = str(Path(folder) / "fov.xml")
+                saved.saveToFile(path)
+                return parameters.parameters(path, recurse=True)
+        saved = save(True)
+        self.assertAlmostEqual(saved.get("prescan_offset"), -7.0123)
+        self.assertAlmostEqual(saved.get("lock_target"), .1)
+        # A later movie without a prediction must not repeat the old value.
+        self.assertFalse(save(False).has("prescan_offset"))
 
     def test_stale_field_and_incomplete_film(self):
         self.request()
