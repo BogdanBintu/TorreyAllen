@@ -642,7 +642,7 @@
                         <distance_sigma_um type="float">500.0</distance_sigma_um>
                         <initialization_radius_um type="float">300.0</initialization_radius_um>
                         <initialization_z_step_um type="float">3.0</initialization_z_step_um>
-                        <calibration_history_size type="int">100</calibration_history_size>
+                        <calibration_history_size type="int">1000</calibration_history_size>
                         <probe_discard_frames type="int">2</probe_discard_frames>
                         <probe_frames type="int">5</probe_frames>
                         <calibration_fit_order type="int">3</calibration_fit_order>
@@ -668,7 +668,7 @@
                         <max_min_std type="float">0.75</max_min_std>
                         <center_frame type="float">20.0</center_frame>
                         <min_neighbors type="int">3</min_neighbors>
-                        <radius_um type="float">1500.0</radius_um>
+                        <radius_um type="float">3000.0</radius_um>
                         <max_ir_difference_um type="float">30.0</max_ir_difference_um>
                         <reimage type="boolean">True</reimage>
                         <reimage_max_frames type="float">5.0</reimage_max_frames>

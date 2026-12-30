@@ -65,7 +65,7 @@ class NumericsTests(unittest.TestCase):
         for i, (x, y) in enumerate([(-300, 0), (0, -300), (300, 0), (0, 300)]):
             self.assertAlmostEqual(model.predict(0, 0, .1), 39.)
             self.assertEqual((model.plan.source, model.plan.neighbors), ("IR", i))
-            model.addFocus(x, y, 48. + x / 100.)
+            model.addFocus(x, y, 48. + x / 100., 40.)
         for target in (0., .1):
             self.assertAlmostEqual(model.predict(0, 0, target), 48.)
             self.assertEqual(model.plan.source, "image")
@@ -78,7 +78,7 @@ class NumericsTests(unittest.TestCase):
     def test_image_far_from_ir_is_rejected(self):
         model = self.model()
         for x, y in [(-300, 0), (0, -300), (300, 0), (0, 300)]:
-            model.addFocus(x, y, 60.)
+            model.addFocus(x, y, 60., 40.)
         self.assertAlmostEqual(model.predict(0, 0, 0.), 40.)
         self.assertIn("+20.0 um away", model.plan.source)
 
@@ -86,7 +86,7 @@ class NumericsTests(unittest.TestCase):
         model = self.model()
         rng = np.random.default_rng(1)
         for i in range(6):
-            model.addFocus(i * 257., rng.normal(0, .5), 45. + i * .5 + rng.normal(0, .3))
+            model.addFocus(i * 257., rng.normal(0, .5), 45. + i * .5 + rng.normal(0, .3), 40.)
         self.assertAlmostEqual(model.imageHeight(5 * 257., 257.)[0], 47.5, delta=.7)
         # Along the row the slope is kept.
         self.assertAlmostEqual(model.imageHeight(6 * 257., 0.)[0], 48., delta=.8)
@@ -94,10 +94,10 @@ class NumericsTests(unittest.TestCase):
     def test_repeated_field_replaces_old_height_and_outlier_is_damped(self):
         model = self.model()
         for x, y in [(-300, 0), (0, -300), (300, 0), (0, 300), (300, 300), (-300, -300)]:
-            model.addFocus(x, y, 48.)
-        model.addFocus(1, 0, 30.)
+            model.addFocus(x, y, 48., 40.)
+        model.addFocus(1, 0, 30., 40.)
         self.assertGreater(model.imageHeight(0, 0)[0], 46.)
-        model.addFocus(0, 0, 48.)
+        model.addFocus(0, 0, 48., 40.)
         self.assertAlmostEqual(model.imageHeight(0, 0)[0], 48.)
 
     def test_displaced_fields_keep_supporting_ir_and_do_not_warn(self):
@@ -284,6 +284,107 @@ class ImageModeTests(unittest.TestCase):
         self.drive()
         self.film(peak(20.))
         self.assertEqual(self.mode.movie_fields["reimage_attempt"], 0)
+
+    def repeat(self):
+        """Run the move that the last movie requested. Return it."""
+        move = json.loads(self.mode.movie_fields["reimage_request"])["move"]
+        self.request_tcp = tcpMessage.TCPMessage(message_type="Move Stage", message_data=move)
+        self.msg = halMessage.HalMessage(m_type="tcp message", data={"tcp message": self.request_tcp})
+        self.controller.tcpMessage(self.msg)
+        self.drive()
+        return move
+
+    def test_field_without_focus_uses_valid_fields(self):
+        self.configure(reimage=True, min_neighbors=3)
+        self.view.ui.lockButton.click()
+        self.view.ui.lockButton.click()
+        blank = peak(10., floor=.8)
+        def place(x, y):
+            self.request(x, y)
+            self.drive()
+            return self.mode.ready[2]
+        # Too few valid fields: nothing to go by, so no repeat.
+        z0 = place(0, 0)
+        self.assertIsNone(self.film(blank))
+        self.assertNotIn("reimage_request", self.mode.movie_fields)
+        model = self.mode.model
+        # Three valid fields far away, 8 um above their own IR predictions.
+        for i in range(3):
+            model.addFocus(9000. + 300 * i, 0., 100. + 5 * i + 8., 100. + 5 * i)
+        z = place(200, 0)
+        self.assertEqual(model.plan.source, "IR")
+        self.assertIsNone(self.film(blank))
+        move = self.repeat()
+        self.assertAlmostEqual(move["reimage_z"], z + 8., places=1)
+        self.assertAlmostEqual(self.mode.ready[2], z + 8., places=1)
+        # Still nothing at the right Z: stop after one repeat, with a warning.
+        warning = self.film(blank)
+        self.assertIn("No clear focus", warning)
+        self.assertIn("after 1 reimaging", warning)
+        self.assertEqual(self.mode.movie_fields["z_source"], "reimage from valid fields")
+        self.assertNotIn("reimage_request", self.mode.movie_fields)
+        # A repeat that finds the tissue off center continues with its own focus.
+        z = place(0, 200)
+        self.film(blank)
+        self.repeat()
+        self.film(peak(12.))
+        move = self.repeat()
+        self.assertEqual((move["reimage_attempt"], move["reimage_source"]), (2, "reimage"))
+        self.assertAlmostEqual(self.mode.ready[2], z + 12., places=1)
+        self.assertIsNone(self.film(peak(20.)))
+        # Nearby valid fields already set this Z, so an empty field is not repeated.
+        for x, y in ((300, 200), (300, -200), (-300, 0)):
+            model.addFocus(x, y, z0 + 12., z0)
+        self.assertAlmostEqual(place(100, 100), z0 + 12., places=1)
+        self.assertEqual(model.plan.source, "image")
+        self.assertIsNone(self.film(blank))
+        self.assertNotIn("reimage_request", self.mode.movie_fields)
+
+    def test_rescan_from_valid_fields_ignores_ir_limit(self):
+        self.configure(reimage=True, min_neighbors=3, max_ir_difference_um=6.)
+        self.view.ui.lockButton.click()
+        self.view.ui.lockButton.click()
+        blank = peak(10., floor=.8)
+        self.request()
+        self.drive()
+        z = self.mode.ready[2]
+        self.film(peak(20.))
+        for x, y in ((300, 0), (0, 300), (-300, 0), (0, -300)):
+            self.mode.model.addFocus(x, y, z + 20., z)
+        self.request(150, 150)
+        self.drive()
+        # The first movie still obeys the limit.
+        self.assertIn("um away", self.mode.model.plan.source)
+        self.assertIsNone(self.film(blank))
+        ready = self.repeat()["reimage_z"]
+        self.assertGreater(ready - z, 10.)
+        self.assertAlmostEqual(self.mode.ready[2], ready, places=1)
+        # Its own focus may then correct it, still beyond the limit.
+        self.assertIsNone(self.film(peak(12.)))
+        self.assertAlmostEqual(self.repeat()["reimage_z"], ready + 4., places=1)
+        self.film(peak(20.))
+        # A field that counts at once obeys the limit.
+        self.request(1200, 1200)
+        self.drive()
+        self.assertIn("from the IR estimate", self.film(peak(5.)))
+        # The Z limits always apply.
+        self.request(150, -150)
+        self.drive()
+        with mock.patch.object(self.stage, "maximum", self.mode.ready[2] + 1.):
+            self.assertIn("outside HAL Z limits", self.film(blank))
+        self.assertNotIn("reimage_request", self.mode.movie_fields)
+
+    def test_rescan_height(self):
+        model = NumericsTests.model(self, min_neighbors=3)
+        for x, z in ((5000., 48.), (5300., 47.), (5001., 70.)):
+            model.addFocus(x, 0., z, 40.)
+        self.assertIsNone(model.rescanHeight(0., 0., 40.))     # 5000 and 5001 are one field
+        model.addFocus(6000., 0., 49., 41.)
+        model.addFocus(5000., 0., 48., 40.)
+        self.assertAlmostEqual(model.rescanHeight(0., 0., 30.), 38.)
+        for x, y in ((-300, 0), (300, 0), (0, 300)):
+            model.addFocus(x, y, 45., 40.)
+        self.assertAlmostEqual(model.rescanHeight(0., 0., 30.), 45.)
 
     def test_reimage_respects_limits(self):
         self.configure(reimage=True, max_ir_difference_um=4.)

@@ -143,8 +143,9 @@ class ImagePredictor(predictiveZ.Predictor):
         # An image-driven field is away from the target offset on purpose.
         return super().residual(target, observed) + self.expected_shift
 
-    def addFocus(self, x, y, z):
-        self.focus.append((x, y, z))
+    def addFocus(self, x, y, z, ir):
+        """Add a field that counts: its image height, and the IR prediction for it."""
+        self.focus.append((x, y, z, ir))
 
     def predict(self, x, y, target, seed_only=False):
         self.plan = None
@@ -163,7 +164,7 @@ class ImagePredictor(predictiveZ.Predictor):
     def imageHeight(self, x, y):
         """Robust, distance-weighted plane through nearby image heights at (x, y)."""
         points = []
-        for xx, yy, z in reversed(self.focus):
+        for xx, yy, z, _ in reversed(self.focus):
             dx, dy = xx - x, yy - y
             # A repeated field replaces its older measurement.
             if (math.hypot(dx, dy) <= self.image_cfg.radius_um and
@@ -186,3 +187,20 @@ class ImagePredictor(predictiveZ.Predictor):
         if not z.min() - margin <= beta[0] <= z.max() + margin:
             return None, len(points)
         return float(beta[0]), len(points)
+
+    def rescanHeight(self, x, y, ir):
+        """Z for a field that has no usable image focus, from the fields that do.
+
+        Prefer the nearby image heights. Without enough of them, correct the IR
+        prediction by the median image-IR difference of all fields that count.
+        """
+        z, _ = self.imageHeight(x, y)
+        if z is not None:
+            return z
+        fields = []
+        for xx, yy, zz, field_ir in reversed(self.focus):
+            if not any(math.hypot(xx - a, yy - b) < 5. for a, b, _ in fields):
+                fields.append((xx, yy, zz - field_ir))
+        if len(fields) < self.image_cfg.min_neighbors:
+            return None
+        return ir + float(np.median([shift for _, _, shift in fields]))

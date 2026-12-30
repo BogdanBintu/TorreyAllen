@@ -573,6 +573,8 @@ class PredictiveZImageLockMode(PredictiveZLockMode):
 
     LockControl supplies focus_camera, and one focus_metric for each saved movie.
     """
+    FROM_VALID = "reimage from valid fields"
+
     def __init__(self, **kwds):
         super().__init__(**kwds)
         self.name = "Predictive Z Image"
@@ -613,10 +615,10 @@ class PredictiveZImageLockMode(PredictiveZLockMode):
         z = super().predictZ(tcp, x, y, target)
         self.attempt = int(tcp.getData("reimage_attempt", 0))
         if self.attempt:
-            # This field measured its own focus error. Prefer that to neighbors.
+            # completeMovie chose this Z from the previous movie of this field.
             z = float(tcp.getData("reimage_z"))
             ir = z if self.model.plan is None else self.model.plan.ir
-            self.model.plan = imageFocus.Plan(z, ir, "reimage")
+            self.model.plan = imageFocus.Plan(z, ir, tcp.getData("reimage_source", "reimage"))
         return z
 
     def beginMovie(self, settings):
@@ -648,21 +650,36 @@ class PredictiveZImageLockMode(PredictiveZLockMode):
             good = lowest < cfg.max_min_std
             # HAL Z decreases during the scan. An early best frame therefore
             # needs a higher pre-scan Z.
-            z = point[2] + (cfg.center_frame - best) * self.stage.encoder_scan.settings.step_size_um
+            step = self.stage.encoder_scan.settings.step_size_um
+            z = point[2] + (cfg.center_frame - best) * step
             fields.update(focus_frame=best, focus_min_std=lowest, focus_used=good, focus_z=z)
             if good:
-                self.model.addFocus(point[0], point[1], z)
+                self.model.addFocus(point[0], point[1], z, plan.ir)
                 if cfg.reimage and abs(best - cfg.center_frame) > cfg.reimage_max_frames:
-                    warnings.append(self.requestReimage(best, z, plan))
+                    warnings.append(self.requestReimage(
+                        "Best focus at frame {:.1f}, center {:g}".format(best, cfg.center_frame),
+                        z, plan, "reimage"))
+            elif cfg.reimage:
+                # Empty or far out of focus. Its own best frame means nothing.
+                # Repeat it only where the other fields put the focus elsewhere,
+                # as the same Z would give the same images.
+                text = "No clear focus, min std {:.2f}".format(lowest)
+                z = self.model.rescanHeight(point[0], point[1], plan.ir)
+                if z is not None and abs(z - point[2]) > cfg.reimage_max_frames * step:
+                    warnings.append(self.requestReimage(text, z, plan, self.FROM_VALID))
+                elif self.movie_attempt:
+                    warnings.append(text + " after {} reimaging attempts.".format(self.movie_attempt))
         return "\n".join(w for w in warnings if w) or None
 
-    def requestReimage(self, best, z, plan):
-        """Ask Dave to repeat this field. Return a warning if that is not possible."""
+    def requestReimage(self, text, z, plan, source):
+        """Ask Dave to repeat this field at z. Return a warning if that is not possible."""
         cfg = self.image_cfg
-        text = "Best focus at frame {:.1f}, center {:g}".format(best, cfg.center_frame)
         if self.movie_attempt >= cfg.reimage_max_attempts:
             return text + " after {} reimaging attempts.".format(self.movie_attempt)
-        if abs(z - plan.ir) > cfg.max_ir_difference_um:
+        # A rescan from the valid fields, and a correction of that rescan by its
+        # own focus, may go any distance from IR. The Z limits still apply.
+        if (self.FROM_VALID not in (source, plan.source) and
+                abs(z - plan.ir) > cfg.max_ir_difference_um):
             return text + ". Not reimaged, Z would be {:+.1f} um from the IR estimate.".format(z - plan.ir)
         try:
             self.stage.feedbackTarget(z)
@@ -673,5 +690,6 @@ class PredictiveZImageLockMode(PredictiveZLockMode):
         self.movie_fields["reimage_request"] = json.dumps({
             "reason": "{}. Reimaging {}/{}.".format(text, attempt, cfg.reimage_max_attempts),
             "move": {"stage_x": self.xy[0], "stage_y": self.xy[1], "stage_z": self.file_z,
-                     "lock_target": self.movie_target, "reimage_attempt": attempt, "reimage_z": z}})
+                     "lock_target": self.movie_target, "reimage_attempt": attempt, "reimage_z": z,
+                     "reimage_source": source}})
         return None
