@@ -19,13 +19,46 @@ import os
 import sys
 import traceback
 from xml.etree import ElementTree
-from xml.dom import minidom
+from xml.sax import saxutils
 
 from PyQt5 import QtCore, QtGui, QtWidgets
 
 import storm_control.dave.xml_generators.nodeToDict as nodeToDict
 
 import storm_control.dave.daveActions as daveActions
+
+## prettyXML
+#
+# Format an element tree as minidom's toprettyxml() does, without building a
+# second copy of the whole document.
+#
+# @param element The root element.
+#
+# @return The XML text.
+#
+def prettyXML(element):
+    lines = ['<?xml version="1.0" encoding="ISO-8859-1"?>']
+
+    def addElement(node, indent):
+        tag = "".join([" {}={}".format(key, saxutils.quoteattr(value)) for key, value in node.items()])
+        tag = indent + "<" + node.tag + tag
+        if len(node) == 0:
+            if node.text:
+                lines.append(tag + ">" + saxutils.escape(node.text) + "</" + node.tag + ">")
+            else:
+                lines.append(tag + "/>")
+            return
+        lines.append(tag + ">")
+        if node.text:
+            lines.append(indent + "  " + saxutils.escape(node.text))
+        for child in node:
+            addElement(child, indent + "  ")
+            if child.tail:
+                lines.append(indent + "  " + saxutils.escape(child.tail))
+        lines.append(indent + "</" + node.tag + ">")
+
+    addElement(element, "")
+    return "\n".join(lines) + "\n"
 
 ## XMLRecipeParser
 # 
@@ -326,7 +359,6 @@ class XMLRecipeParser(QtWidgets.QWidget):
                                     pass
                         else:
                             continue
-                        print(x,y,z)
                         new_value = ElementTree.SubElement(new_loop_variable, "value")
                         new_value.text = "\n"
 
@@ -477,11 +509,10 @@ class XMLRecipeParser(QtWidgets.QWidget):
                                                                                 self.directory,
                                                                                 "*.xml")[0]
         try:
-            out_fp = open(self.xml_sequence_file_path, "w")
-            rough_string = ElementTree.tostring(self.da_primitives_xml, 'utf-8')        
-            reparsed = minidom.parseString(rough_string)
-            out_fp.write(reparsed.toprettyxml(indent="  ", encoding = "ISO-8859-1").decode())
-            out_fp.close()
+            text = prettyXML(self.da_primitives_xml)
+            with open(self.xml_sequence_file_path, "w", encoding = "ISO-8859-1",
+                      errors = "xmlcharrefreplace") as out_fp:
+                out_fp.write(text)
             self.wrote_XML = True
         except:
             QtWidgets.QMessageBox.information(self,

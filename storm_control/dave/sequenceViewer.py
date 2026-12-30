@@ -394,14 +394,8 @@ class DaveStandardItemModel(QtGui.QStandardItemModel):
         # Check if action requires validation
         action_id = dave_action_si.getDaveAction().getID()
         if action_id is not None:
-            # Check for existing id
-            is_present = False
-            for id_value in self.dave_actions_test_dict.keys():
-                if action_id == id_value:
-                    is_present = True
-
             # Add to list if the id is not currently on the id list
-            if not is_present:
+            if action_id not in self.dave_actions_test_dict:
                 self.dave_actions_test.append(dave_action_si)
                 self.dave_actions_test_dict[action_id] = [dave_action_si] # Start list
             else: # Add to current list of actions with the same id

@@ -10,6 +10,7 @@
 # Hazen 09/14
 #
 
+import copy
 import math
 import os
 import subprocess
@@ -29,6 +30,20 @@ def addField(block, name, value):
     field = ElementTree.SubElement(block, name)
     field.set("type", str(type(value).__name__))
     field.text = str(value)
+
+## copyNode
+#
+# Copy a node of a recipe into a DaveAction, without the white space that
+# follows it in the recipe file.
+#
+# @param node An ElementTree node.
+#
+# @return The copy.
+#
+def copyNode(node):
+    new_node = copy.deepcopy(node)
+    new_node.tail = None
+    return new_node
 
 ## DaveAction
 #
@@ -64,9 +79,8 @@ class DaveAction(QtCore.QObject):
         self.should_pause_after_error = True # Pause after an error
                 
         # Initialize internal timer
-        self.lost_message_timer = QtCore.QTimer(self)
-        self.lost_message_timer.setSingleShot(True)
-        self.lost_message_timer.timeout.connect(self.handleTimerDone)
+        # Created on first use. A long sequence has 100,000s of actions.
+        self.lost_message_timer = None
         self.lost_message_delay = 2000 # Wait for a test message to be returned before issuing an error
 
     ## abort
@@ -217,7 +231,8 @@ class DaveAction(QtCore.QObject):
     def handleReply(self, message, warning = False):
 
         # Stop lost message timer
-        self.lost_message_timer.stop()
+        if self.lost_message_timer is not None:
+            self.lost_message_timer.stop()
 
         # Check to see if the same message got returned
         if not (message.getID() == self.message.getID()):
@@ -316,6 +331,10 @@ class DaveAction(QtCore.QObject):
 
         self.tcp_client.messageReceived.connect(self.handleReply)
         if self.message.isTest():
+            if self.lost_message_timer is None:
+                self.lost_message_timer = QtCore.QTimer(self)
+                self.lost_message_timer.setSingleShot(True)
+                self.lost_message_timer.timeout.connect(self.handleTimerDone)
             self.lost_message_timer.start(self.lost_message_delay)
         self.tcp_client.sendMessage(self.message)
 
@@ -356,8 +375,7 @@ class DACheckFocus(DaveAction):
         if check_focus is not None:
             block = ElementTree.Element(str(type(self).__name__))
             for pnode in check_focus:
-                # The round trip fixes some white space issues.
-                block.append(ElementTree.fromstring(ElementTree.tostring(pnode)))
+                block.append(copyNode(pnode))
             return block
 
     ## getDescriptor
@@ -421,7 +439,6 @@ class DACheckFocus(DaveAction):
                         "focus_scan": self.focus_scan,
                         "scan_range": self.scan_range,
                         "scan_step": self.scan_step}
-        print(message_data)
         self.message = tcpMessage.TCPMessage(message_type = "Check Focus Lock",
                                              message_data = message_data)
 
@@ -935,7 +952,6 @@ class DAMoveStage(DaveAction):
     # @return A ElementTree object or None.
     #
     def createETree(self, dictionary):
-        print(dictionary)
         stage_x = dictionary.get("stage_x")
         stage_y = dictionary.get("stage_y")
         # NaN means leave Z unchanged; any other value is a Z target.
@@ -1303,8 +1319,7 @@ class DASetProgression(DaveAction):
         if progression is not None:
             block = ElementTree.Element(str(type(self).__name__))
             for pnode in progression:
-                # The round trip fixes some white space issues.
-                block.append(ElementTree.fromstring(ElementTree.tostring(pnode)))
+                block.append(copyNode(pnode))
             return block
 
     ## getDescriptor
