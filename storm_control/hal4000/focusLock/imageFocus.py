@@ -1,5 +1,4 @@
 """Image focus for Predictive Z Image. Heights are HAL microns, frames count from 0."""
-from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import logging
@@ -107,7 +106,8 @@ class FocusMetric:
 
 @dataclass(frozen=True)
 class Plan:
-    """Where a field's Z came from. ir is what the IR surface alone predicts."""
+    """Where a field's Z came from. ir is what the IR surface alone predicts,
+    or nan if it has no prediction."""
     z: float
     ir: float
     source: str
@@ -121,11 +121,16 @@ class ImagePredictor(predictiveZ.Predictor):
     center_frame. The saved target offset has no influence on it.
     """
     MIN_SPREAD_UM = 100.
+    QUADRATIC_MIN_FIELDS = 10
+    # Leverage of a fit at the new field: the variance of the prediction in units
+    # of the scatter of single fields. It grows quickly with extrapolation.
+    MAX_LEVERAGE = 4.
+    MAX_LEVERAGE_IR_FAILED = 25.
 
     def __init__(self, cfg, sign, image_cfg):
         super().__init__(cfg, sign)
         self.image_cfg = image_cfg
-        self.focus = deque(maxlen=cfg.surface_history_size)
+        self.focus = []  # All fields that count, latest last, each XY once.
         self.plan = None
         self.expected_shift = 0.
 
@@ -145,13 +150,18 @@ class ImagePredictor(predictiveZ.Predictor):
 
     def addFocus(self, x, y, z, ir):
         """Add a field that counts: its image height, and the IR prediction for it."""
+        # A repeated field replaces its older measurement.
+        self.focus = [f for f in self.focus if math.hypot(f[0] - x, f[1] - y) >= 5.]
         self.focus.append((x, y, z, ir))
 
     def predict(self, x, y, target, seed_only=False):
         self.plan = None
         ir = super().predict(x, y, target, seed_only)
         if ir is None:
-            return None
+            # A new cross (seed_only) has to stand on its own.
+            if not seed_only:
+                self.plan = self.planWithoutIR(x, y)
+            return None if self.plan is None else self.plan.z
         z, count = self.imageHeight(x, y)
         if z is None:
             self.plan = Plan(ir, ir, "IR", count)
@@ -163,13 +173,8 @@ class ImagePredictor(predictiveZ.Predictor):
 
     def imageHeight(self, x, y):
         """Robust, distance-weighted plane through nearby image heights at (x, y)."""
-        points = []
-        for xx, yy, z, _ in reversed(self.focus):
-            dx, dy = xx - x, yy - y
-            # A repeated field replaces its older measurement.
-            if (math.hypot(dx, dy) <= self.image_cfg.radius_um and
-                    not any(math.hypot(dx - a, dy - b) < 5. for a, b, _ in points)):
-                points.append((dx, dy, z))
+        points = [(xx - x, yy - y, z) for xx, yy, z, _ in self.focus[-self.cfg.surface_history_size:]
+                  if math.hypot(xx - x, yy - y) <= self.image_cfg.radius_um]
         if len(points) < self.image_cfg.min_neighbors:
             return None, len(points)
         points = np.asarray(points)
@@ -188,19 +193,54 @@ class ImagePredictor(predictiveZ.Predictor):
             return None, len(points)
         return float(beta[0]), len(points)
 
+    def fitAll(self, x, y, order, max_leverage):
+        """Robust polynomial Z(x, y) through all fields that count, or None."""
+        fields = np.asarray(self.focus, dtype=float).reshape(-1, 4)
+        if len(fields) < (self.QUADRATIC_MIN_FIELDS if order == 2 else self.image_cfg.min_neighbors):
+            return None
+        center = fields[:, :2].mean(axis=0)
+        scale = max(1., abs(fields[:, :2] - center).max())
+        def design(xy):
+            u, v = ((np.atleast_2d(xy) - center) / scale).T
+            columns = [np.ones(len(u)), u, v]
+            return np.column_stack(columns + [u*u, u*v, v*v] if order == 2 else columns)
+        a, b = design(fields[:, :2]), design((x, y))[0]
+        beta = predictiveZ.robust_fit(a, fields[:, 2], np.ones(len(fields)))
+        # robust_fit rejects a singular design, so that this inverse exists.
+        if beta is None or b @ np.linalg.inv(a.T @ a) @ b > max_leverage:
+            return None
+        return float(b @ beta)
+
+    def planWithoutIR(self, x, y, ir_failed=False):
+        """Predict Z only from the fields that count. None if they do not allow it.
+
+        ir_failed: a new cross failed as well. The alternative is to stop the
+        run, so accept a longer extrapolation, and a plane.
+        """
+        limit = self.MAX_LEVERAGE_IR_FAILED if ir_failed else self.MAX_LEVERAGE
+        z = self.fitAll(x, y, 2, limit)
+        if z is not None:
+            return Plan(z, math.nan, "quadratic fit of valid fields", len(self.focus))
+        z, count = self.imageHeight(x, y)
+        if z is not None:
+            return Plan(z, math.nan, "image, no IR prediction", count)
+        z = self.fitAll(x, y, 1, limit) if ir_failed else None
+        if z is not None:
+            return Plan(z, math.nan, "plane fit of valid fields", len(self.focus))
+        return None
+
     def rescanHeight(self, x, y, ir):
         """Z for a field that has no usable image focus, from the fields that do.
 
-        Prefer the nearby image heights. Without enough of them, correct the IR
-        prediction by the median image-IR difference of all fields that count.
+        Prefer the nearby image heights, then the quadratic fit of all fields
+        that count. Without enough of them, correct the IR prediction by the
+        median image-IR difference.
         """
         z, _ = self.imageHeight(x, y)
-        if z is not None:
-            return z
-        fields = []
-        for xx, yy, zz, field_ir in reversed(self.focus):
-            if not any(math.hypot(xx - a, yy - b) < 5. for a, b, _ in fields):
-                fields.append((xx, yy, zz - field_ir))
-        if len(fields) < self.image_cfg.min_neighbors:
-            return None
-        return ir + float(np.median([shift for _, _, shift in fields]))
+        if z is None:
+            z = self.fitAll(x, y, 2, self.MAX_LEVERAGE)
+        if z is None:
+            shifts = [f[2] - f[3] for f in self.focus if math.isfinite(f[3])]
+            if math.isfinite(ir) and len(shifts) >= self.image_cfg.min_neighbors:
+                z = ir + float(np.median(shifts))
+        return z

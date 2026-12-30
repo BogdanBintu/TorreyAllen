@@ -3,6 +3,7 @@ import json
 import math
 from pathlib import Path
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -385,6 +386,144 @@ class ImageModeTests(unittest.TestCase):
         for x, y in ((-300, 0), (300, 0), (0, 300)):
             model.addFocus(x, y, 45., 40.)
         self.assertAlmostEqual(model.rescanHeight(0., 0., 30.), 45.)
+
+    # A tilted, curved sample, as in the run that stopped at field 954.
+    @staticmethod
+    def sample(x, y):
+        return 45. + .012 * x - .002 * y - 4.e-7 * x * x
+
+    def imagedRun(self):
+        """One real field, then 25 valid fields without any IR support near them."""
+        self.request()
+        self.drive()
+        self.film(peak(20.))
+        model = self.mode.model
+        for i in range(5):
+            for j in range(5):
+                x, y = 6000. + 257. * i, 257. * j
+                model.addFocus(x, y, self.sample(x, y), math.nan)
+        return model
+
+    def test_no_ir_prediction_uses_quadratic_fit_without_cross(self):
+        model = self.imagedRun()
+        self.fake.commands.clear()
+        self.request(7285., 1285.)
+        self.drive()
+        self.assertEqual(sum(c.startswith("M X=") for c in self.fake.commands), 1)
+        self.assertEqual(model.plan.source, "quadratic fit of valid fields")
+        self.assertAlmostEqual(self.mode.ready[2], self.sample(7285., 1285.), delta=1.)
+        self.assertIsNone(self.film(peak(20.)))
+        self.assertEqual(self.mode.movie_fields["z_source_neighbors"], 26)
+        # A nan IR prediction must not stop the IR deviation warnings.
+        self.assertTrue(all(math.isfinite(e) for e in model.errors))
+
+    def failCross(self, x, y):
+        """Request a field too far away to skip the cross, and let the cross fail."""
+        with mock.patch.object(self.mode.model, "initialize",
+                               side_effect=ValueError("Shared fit failed. Only 1/5 sites agree")):
+            self.request(x, y)
+            self.drive_until_done()
+
+    def drive_until_done(self):
+        for _ in range(3000):
+            self.app.processEvents()
+            if self.mode.message is None:
+                return
+            if self.jobs:
+                self.runJob()
+            else:
+                self.sendReading()
+        self.fail("Preparation did not finish")
+
+    def test_failed_cross_continues_from_valid_fields(self):
+        model = self.imagedRun()
+        x, y = 7900., 500.
+        model.focus = [f for f in model.focus if f[0] > 100.]
+        self.assertIsNone(model.fitAll(x, y, 2, model.MAX_LEVERAGE))
+        with mock.patch.object(model, "imageHeight", return_value=(None, 0)):
+            self.failCross(x, y)
+        self.assertFalse(self.request_tcp.hasError(), self.request_tcp.getErrorMessage())
+        self.assertAlmostEqual(self.mode.ready[2], self.sample(x, y), delta=1.)
+        self.assertTrue(self.mode.isGoodLock())
+        warning = self.film(peak(20.))
+        self.assertIn("IR failed, Z from the quadratic fit of valid fields", warning)
+        self.assertIn("Only 1/5 sites agree", warning)
+        # The next field starts without the warning.
+        self.request(7900., 700.)
+        self.drive()
+        self.assertIsNone(self.film(peak(20.)))
+
+    def test_failed_cross_without_valid_fields_still_stops(self):
+        self.request()
+        self.drive()
+        self.film(peak(10., floor=.8))
+        self.failCross(9000., 0.)
+        self.assertIn("Only 1/5 sites agree", self.request_tcp.getErrorMessage())
+        self.assertIsNone(self.mode.ready)
+        self.assertEqual(self.msg.getRefCount(), 0)
+
+    def test_lock_timeout_waits_for_last_correction(self):
+        model = self.imagedRun()
+        with mock.patch.object(model, "imageHeight", return_value=(None, 0)), \
+             mock.patch.object(model, "MAX_LEVERAGE", 0.):
+            self.request(7285., 1285.)
+            self.app.processEvents()
+            while self.jobs:
+                self.runJob()
+                self.app.processEvents()
+            self.assertEqual(self.mode.phase, "lock")
+            while not self.jobs:
+                self.sendReading(offset=.3)
+            self.assertTrue(self.stage.focus_move_pending)
+            self.mode.timeout()
+            self.assertIsNotNone(self.mode.message)
+            jobs = len(self.jobs)
+            self.sendReading(offset=.3)
+            self.assertEqual(len(self.jobs), jobs)      # No more corrections
+            self.runJob()
+            deadline = time.monotonic() + 5.
+            while self.mode.phase != "passive" and time.monotonic() < deadline:
+                self.app.processEvents()
+                while self.jobs:
+                    self.runJob()
+            self.drive()
+        self.assertAlmostEqual(self.mode.ready[2], self.sample(7285., 1285.), delta=1.)
+
+    def test_no_ir_signal_before_movie_still_stops(self):
+        model = self.imagedRun()
+        self.request(7285., 1285.)
+        while self.mode.phase != "passive":
+            self.app.processEvents()
+            while self.jobs:
+                self.runJob()
+        self.mode.recovered = True      # The cross had its chance.
+        self.mode.timeout()
+        self.mode.timeout()
+        self.assertIn("Timed out during passive", self.request_tcp.getErrorMessage())
+        self.assertIsNone(self.mode.ready)
+
+    def test_fit_order_and_extrapolation(self):
+        model = NumericsTests.model(self, min_neighbors=3)
+        self.assertIsNone(model.planWithoutIR(0., 0., ir_failed=True))
+        points = [(300. * i, 300. * j) for i in range(4) for j in range(4)]
+        for x, y in points[:9]:
+            model.addFocus(x, y, self.sample(x, y), math.nan)
+        self.assertIsNone(model.fitAll(400., 400., 2, 25.))         # Too few for a quadratic
+        self.assertAlmostEqual(model.fitAll(400., 400., 1, 25.), self.sample(400., 400.), delta=.3)
+        for x, y in points[9:]:
+            model.addFocus(x, y, self.sample(x, y), math.nan)
+        model.addFocus(310., 450., 200., math.nan)                  # Debris
+        self.assertAlmostEqual(model.fitAll(1000., 1000., 2, 4.), self.sample(1000., 1000.), delta=.5)
+        self.assertIsNone(model.fitAll(20000., 0., 2, 25.))
+        self.assertIsNone(model.planWithoutIR(20000., 0.))
+        # A single row says nothing about the slope across it.
+        row = NumericsTests.model(self, min_neighbors=3)
+        rng = np.random.default_rng(3)
+        for i in range(20):
+            row.addFocus(257. * i, rng.normal(0, .3), 40. + i, math.nan)
+        self.assertIsNone(row.fitAll(2000., 257., 2, 25.))
+        self.assertIsNone(row.fitAll(2000., 257., 1, 25.))
+        self.assertEqual(row.planWithoutIR(2000., 257.).source, "image, no IR prediction")
 
     def test_reimage_respects_limits(self):
         self.configure(reimage=True, max_ir_difference_um=4.)

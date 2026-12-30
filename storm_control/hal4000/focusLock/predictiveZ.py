@@ -303,7 +303,8 @@ class Predictor:
     def commit(self, point, residual, rows, speed, duration):
         """Only called after a completed film. A rejected trace never replaces a good curve."""
         self.surface.append(point)
-        self.errors.append(residual)
+        if np.isfinite(residual):
+            self.errors.append(residual)
         cfg = self.cfg
         group = scan_group(rows, speed, duration, cfg, self.sign)
         if group is not None:

@@ -12,6 +12,10 @@ from storm_control.hal4000.focusLock import focusCalibration, imageFocus, lockMo
 from storm_control.sc_library import parameters as params
 
 
+class IRFailure(ValueError):
+    """The IR readings do not give a Z here, although the stage works."""
+
+
 class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
     """Use active feedback only while finding each stationary reference."""
     arrived = QtCore.pyqtSignal(object, object)
@@ -359,7 +363,7 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
             if self.stage.focusIsSuspended():
                 self.finish("Stage state changed while waiting for IR")
             elif self.phase == "lock":
-                self.finish(self.lockTimeoutMessage())
+                self.irFailed(self.lockTimeoutMessage())
             elif self.phase == "passive" and not self.retried:
                 self.retried = True
                 self.readings.clear()
@@ -368,10 +372,13 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
                 self.recovered = True
                 self.initialize()
             else:
-                self.finish("Timed out during {} after {} Z readback retries. Check IR signal and Z.".format(
+                self.irFailed("Timed out during {} after {} Z readback retries. Check IR signal and Z.".format(
                     self.phase, self.resamples))
         except Exception as error:
             self.finish(str(error))
+
+    def irFailed(self, error):
+        self.finish(error)
 
     def finish(self, error=None):
         self.timer.stop()
@@ -397,6 +404,9 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
             return
         try:
             self.readPosition(state)
+        except IRFailure as error:
+            logging.warning("Predictive Z: %s", error)
+            self.irFailed(str(error))
         except Exception as error:
             logging.exception("Predictive Z preparation failed")
             self.finish(str(error))
@@ -503,11 +513,11 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
                                for label, site in zip("LDRUC", self.probe_noise))
             repeat = "" if self.center_repeat is None else (
                 "\nCenter repeated once. Original -/lock/+ " + self.original_center)
-            raise ValueError("{}{}\nMax IR MAD (um) {}\n{}".format(
+            raise IRFailure("{}{}\nMax IR MAD (um) {}\n{}".format(
                 error, repeat, spread, self.calibrationRange())) from error
         predicted = self.model.predict(*self.xy, self.lm_target, seed_only=True)
         if predicted is None:
-            raise ValueError("Five-point fit lacks reliable support at this target")
+            raise IRFailure("Five-point fit lacks reliable support at this target")
         self.move(*self.xy, predicted, "passive")
 
     def recordCenterRepeat(self, offset, z, noise):
@@ -580,6 +590,7 @@ class PredictiveZImageLockMode(PredictiveZLockMode):
         self.name = "Predictive Z Image"
         self.focus_camera = self.focus_metric = self.movie_plan = None
         self.attempt = self.movie_attempt = 0
+        self.ir_error = self.movie_ir_error = None  # Why this field was placed without IR.
         if not self.parameters.has("predictive_z_image"):
             section = self.parameters.addSubSection("predictive_z_image")
             for key, default in vars(imageFocus.ImageSettings()).items():
@@ -609,7 +620,39 @@ class PredictiveZImageLockMode(PredictiveZLockMode):
             message.getData()["tcp message"].setError(
                 True, "Predictive Z Image requires focus_camera in the HAL focuslock configuration.")
             return
+        if self.message is None and self.movie is None:
+            self.ir_error = None
         super().prepare(controller, message, target, file_z)
+
+    def irFailed(self, error):
+        """Continue from the fields that count, instead of stopping the run."""
+        # In the passive phase there is no IR signal at the final Z. That can be
+        # lost immersion or the edge of the sample, so still stop there.
+        plan = None
+        if self.phase != "passive" and self.ir_error is None:
+            plan = self.model.planWithoutIR(*self.xy, ir_failed=True)
+        if plan is None:
+            self.finish(error)
+            return
+        self.timer.stop()
+        self.ir_error = error
+        self.model.plan = plan
+        self.recovered = True   # Do not try another cross at this field.
+        self.phase = "moving"   # No more lock corrections.
+        self.moveWithoutIR(self.message, plan.z)
+
+    def moveWithoutIR(self, message, z):
+        if self.message is not message:
+            return
+        if self.stage.focus_move_pending or self.controller.worker is not None:
+            # The last lock correction is still running.
+            QtCore.QTimer.singleShot(100, lambda: self.moveWithoutIR(message, z))
+            return
+        try:
+            self.move(*self.xy, z, "passive")
+        except Exception as error:
+            self.finish("{}\nThe fit of the valid fields gives Z {:.1f} um. {}".format(
+                self.ir_error, z, error))
 
     def predictZ(self, tcp, x, y, target):
         z = super().predictZ(tcp, x, y, target)
@@ -617,13 +660,14 @@ class PredictiveZImageLockMode(PredictiveZLockMode):
         if self.attempt:
             # completeMovie chose this Z from the previous movie of this field.
             z = float(tcp.getData("reimage_z"))
-            ir = z if self.model.plan is None else self.model.plan.ir
+            ir = math.nan if self.model.plan is None else self.model.plan.ir
             self.model.plan = imageFocus.Plan(z, ir, tcp.getData("reimage_source", "reimage"))
         return z
 
     def beginMovie(self, settings):
         super().beginMovie(settings)
         self.movie_attempt = self.attempt
+        self.movie_ir_error = self.ir_error
         self.movie_plan = None if self.movie is None else self.model.plan
 
     def completeMovie(self, settings, count):
@@ -632,9 +676,12 @@ class PredictiveZImageLockMode(PredictiveZLockMode):
         if plan is not None:
             self.model.expected_shift = plan.z - plan.ir
         warnings = [super().completeMovie(settings, count)]
+        if point is not None and self.movie_ir_error:
+            warnings.append("IR failed, Z from the {}. {}".format(
+                plan.source, self.movie_ir_error.splitlines()[0]))
         if (point is None or metric is None or not settings.isFixedLength() or
                 count != settings.getFilmLength()):
-            return warnings[0]
+            return "\n".join(w for w in warnings if w) or None
 
         cfg = self.image_cfg
         best, lowest = imageFocus.best_focus([metric.value(i) for i in range(count)], cfg)
@@ -677,7 +724,8 @@ class PredictiveZImageLockMode(PredictiveZLockMode):
         if self.movie_attempt >= cfg.reimage_max_attempts:
             return text + " after {} reimaging attempts.".format(self.movie_attempt)
         # A rescan from the valid fields, and a correction of that rescan by its
-        # own focus, may go any distance from IR. The Z limits still apply.
+        # own focus, may go any distance from IR. So may a field without an IR
+        # prediction (nan). The Z limits still apply.
         if (self.FROM_VALID not in (source, plan.source) and
                 abs(z - plan.ir) > cfg.max_ir_difference_um):
             return text + ". Not reimaged, Z would be {:+.1f} um from the IR estimate.".format(z - plan.ir)
