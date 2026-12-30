@@ -4,18 +4,22 @@ import argparse
 import contextlib
 import os
 from pathlib import PureWindowsPath
+import queue
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 
 COPY_OPTIONS = ("/S", "/NOOFFLOAD", "/MT:32")
 QUIET_OPTIONS = ("/NJH", "/NJS", "/NFL", "/NDL", "/NC", "/NS", "/NP")
 RETRY_OPTIONS = ("/R:2", "/W:5")
-VERIFY_OPTIONS = ("/L", "/FP", "/TS", "/BYTES", "/NP")
 VERIFY_REPAIR_PASSES = 1
+# Each file check waits for the file server, not for this computer.
+CHECK_THREADS = 32
+CHECK_BATCH = 100
 
 
 def _format_duration(seconds):
@@ -69,7 +73,7 @@ def _is_unc_path(path):
 def _copy_options(source_path, target_path):
     # SMB/NAS filesystems can round last-write times differently from the
     # local NTFS drive. Use the same two-second timestamp comparison for
-    # the actual copy, any repair pass, and list-only verification.
+    # the actual copy, any repair pass, and the check before deletion.
     if _is_unc_path(source_path) or _is_unc_path(target_path):
         return (*COPY_OPTIONS, "/FFT")
     return COPY_OPTIONS
@@ -126,18 +130,76 @@ def _format_bytes(size):
         size /= 1024.0
 
 
-def _source_inventory(source_path):
-    """Every file under source_path as {relative path: size}.
+def _destination_info(path):
+    """os.stat, or None if there is no such file. Retry short network errors."""
+    for delay in (1.0, 5.0, None):
+        try:
+            return os.stat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except PermissionError:
+            raise
+        except OSError:
+            if delay is None:
+                raise
+            time.sleep(delay)
+
+
+class _TransferCheck:
+    """Compare every source file with the destination, independent of Robocopy.
+
+    Each file must be at the destination with the same size and time. The file
+    server is asked about every single file, by many threads at once.
 
     Unreadable folders raise instead of being skipped. Links, junctions and
     placeholder (reparse-point) files raise too: their data may not be on
     this disk, so the folder is not safe to delete.
     """
-    files = {}
-    pending = [""]
-    while pending:
-        relative_dir = pending.pop()
-        with os.scandir(_long_path(os.path.join(source_path, relative_dir))) as entries:
+    def __init__(self, source_path, target_path, time_tolerance_ns):
+        self.source_path, self.target_path = source_path, target_path
+        self.time_tolerance_ns = time_tolerance_ns
+        self.count = self.size = 0
+        self.missing, self.different = [], []
+        self.errors = []
+        self.lock = threading.Lock()
+        # Last in, first out: finish a folder before opening many others.
+        self.tasks = queue.LifoQueue()
+
+    def run(self):
+        self.tasks.put((self._checkFolder, ""))
+        threads = [threading.Thread(target=self._work, daemon=True) for _ in range(CHECK_THREADS)]
+        for thread in threads:
+            thread.start()
+        with self.tasks.all_tasks_done:
+            while self.tasks.unfinished_tasks:
+                if not self.tasks.all_tasks_done.wait(60.0):
+                    print(f"Dave: checked {self.count} files so far.", flush=True)
+        for _ in threads:
+            self.tasks.put(None)
+        for thread in threads:
+            thread.join()
+        if self.errors:
+            raise self.errors[0]
+        self.missing.sort()
+        self.different.sort()
+        return self
+
+    def _work(self):
+        while True:
+            task = self.tasks.get()
+            if task is None:
+                return
+            try:
+                if not self.errors:     # After an error only empty the queue.
+                    task[0](task[1])
+            except BaseException as error:
+                self.errors.append(error)
+            finally:
+                self.tasks.task_done()
+
+    def _checkFolder(self, relative_dir):
+        files = []
+        with os.scandir(_long_path(os.path.join(self.source_path, relative_dir))) as entries:
             for entry in entries:
                 relative = os.path.join(relative_dir, entry.name)
                 info = entry.stat(follow_symlinks=False)
@@ -146,42 +208,49 @@ def _source_inventory(source_path):
                     raise RuntimeError(f"Source contains a link or placeholder file ({relative}); "
                                        "not deleting it")
                 if stat.S_ISDIR(info.st_mode):
-                    pending.append(relative)
+                    self.tasks.put((self._checkFolder, relative))
                 elif stat.S_ISREG(info.st_mode):
-                    files[relative] = info.st_size
+                    files.append((relative, info))
                 else:
                     raise RuntimeError(f"Source contains an unsupported item ({relative}); not deleting it")
-    return files
+        # Share a folder with very many files between the threads.
+        for start in range(CHECK_BATCH, len(files), CHECK_BATCH):
+            self.tasks.put((self._checkFiles, files[start:start + CHECK_BATCH]))
+        self._checkFiles(files[:CHECK_BATCH])
 
+    def _checkFiles(self, files):
+        missing, different = [], []
+        for relative, info in files:
+            target = _destination_info(_long_path(os.path.join(self.target_path, relative)))
+            if target is None:
+                missing.append(relative)
+            elif not self._same(info, target):
+                # A folder listing can lag behind the file. Ask for the file itself.
+                info = os.stat(_long_path(os.path.join(self.source_path, relative)))
+                if not self._same(info, target):
+                    different.append(relative)
+        with self.lock:
+            self.count += len(files)
+            self.size += sum(info.st_size for _, info in files)
+            self.missing += missing
+            self.different += different
 
-def _confirm_destination_has_source(source_path, target_path):
-    """Independent of Robocopy: every source file must be at the destination
-    with the same size, or the source is kept."""
-    files = _source_inventory(source_path)
-    missing, different = [], []
-    for relative, size in sorted(files.items()):
-        try:
-            info = os.stat(_long_path(os.path.join(target_path, relative)))
-        except FileNotFoundError:
-            missing.append(relative)
-            continue
-        if not stat.S_ISREG(info.st_mode) or info.st_size != size:
-            different.append(relative)
-    if missing or different:
+    def _same(self, source, target):
+        return (stat.S_ISREG(target.st_mode) and source.st_size == target.st_size and
+                abs(source.st_mtime_ns - target.st_mtime_ns) <= self.time_tolerance_ns)
+
+    def report(self):
+        """Save the list of files that failed. Return the error text."""
         with tempfile.NamedTemporaryFile(prefix="dave-transfer-missing-", suffix=".txt",
                                          mode="w", encoding="utf-8", delete=False) as report:
-            for relative in missing:
+            for relative in self.missing:
                 report.write(f"missing\t{relative}\n")
-            for relative in different:
-                report.write(f"different size\t{relative}\n")
-        examples = ", ".join((missing + different)[:3])
-        raise RuntimeError(f"{len(missing)} of {len(files)} source files are missing and "
-                           f"{len(different)} differ in size at the destination (e.g. {examples}). "
-                           f"Source retained. Full list: {report.name}")
-    total = sum(files.values())
-    print(f"Dave: confirmed all {len(files)} files ({_format_bytes(total)}) are at the destination.",
-          flush=True)
-    return len(files), total
+            for relative in self.different:
+                report.write(f"different size or time\t{relative}\n")
+        examples = ", ".join((self.missing + self.different)[:3])
+        return (f"{len(self.missing)} of {self.count} source files are missing and "
+                f"{len(self.different)} differ in size or time at the destination (e.g. {examples}). "
+                f"Full list: {report.name}")
 
 
 def _copy_folder(command):
@@ -209,21 +278,6 @@ def _remove_logs(log_paths):
             pass
 
 
-def _verify_folder(command):
-    # List-only mode reports entries which would still need copying. Capture
-    # their paths, classifications, timestamps, sizes and the summary, rather
-    # than discarding the only information explaining a verification failure.
-    # Each concurrent Dave transfer gets a different local log file.
-    with tempfile.NamedTemporaryFile(prefix="dave-robocopy-verify-", suffix=".log",
-                                     mode="wb", delete=False) as log:
-        try:
-            result = subprocess.run([*command, *VERIFY_OPTIONS],
-                                    stdout=log, stderr=subprocess.STDOUT)
-        except OSError as error:
-            raise RuntimeError(f"Could not run Robocopy verification: {error}. Log: {log.name}") from error
-    return result.returncode, log.name
-
-
 def _check_transfer_folders(source_path, target_path, source_info, target_info):
     # Do not repair a replacement source or purge one after verification of
     # a different directory. Also require the verified destination to remain
@@ -243,43 +297,27 @@ def _verify_and_repair(command, source_path, target_path, source_info, target_in
         timing = TransferTiming()
     if copy_logs is None:
         copy_logs = []
+    tolerance_ns = 2 * 10**9 if "/FFT" in command else 0
     for attempt in range(VERIFY_REPAIR_PASSES + 1):
         with timing.phase("check"):
             _check_transfer_folders(source_path, target_path, source_info, target_info)
             print(f"Dave: verifying transfer of {source_path}", flush=True)
-            code, log_path = _verify_folder(command)
-
-        # Verification must not have selected any files for copying and
-        # must not report mismatches/errors. Extras at the destination are
-        # allowed, as before; we never purge the destination.
-        if code in (0, 2):
-            try:
-                with timing.phase("check"):
-                    _check_transfer_folders(source_path, target_path, source_info, target_info)
-            except (OSError, RuntimeError, ValueError) as error:
-                raise RuntimeError(f"{error}. Verification log: {log_path}") from error
-            try:
-                os.unlink(log_path)
-            except OSError as error:
-                print(f"Dave: could not remove verification log {log_path}: {error}", flush=True)
+            check = _TransferCheck(source_path, target_path, tolerance_ns).run()
+            _check_transfer_folders(source_path, target_path, source_info, target_info)
+        # Extras at the destination are allowed. We never purge it.
+        if not check.missing and not check.different:
+            print(f"Dave: confirmed all {check.count} files ({_format_bytes(check.size)}) "
+                  "are at the destination.", flush=True)
             return
-
-        if code in (1, 3) and attempt < VERIFY_REPAIR_PASSES:
-            # The copy pass itself succeeded, but some files still appear
-            # different. Try one bounded, incremental copy and re-verify.
-            # Never repeat indefinitely or accept a nonzero copy-needed bit
-            # as successful verification.
-            print(f"Dave: Robocopy verification indicates entries still need copying "
-                  f"(exit code {code}). Log: {log_path}. Retrying incremental copy.",
-                  flush=True)
-            with timing.phase("check"):
-                _check_transfer_folders(source_path, target_path, source_info, target_info)
-            timing.repair_passes += 1
-            with timing.phase("copy"):
-                copy_logs.append(_copy_folder(command))
-        else:
-            raise RuntimeError(f"Robocopy verification failed (exit code {code}). "
-                               f"Source retained. Verification log: {log_path}")
+        problem = check.report()
+        if attempt == VERIFY_REPAIR_PASSES:
+            raise RuntimeError(f"Transfer verification failed: {problem}. Source retained")
+        # Try one bounded, incremental copy and check everything again. Never
+        # repeat indefinitely.
+        print(f"Dave: {problem}. Retrying incremental copy.", flush=True)
+        timing.repair_passes += 1
+        with timing.phase("copy"):
+            copy_logs.append(_copy_folder(command))
 
 
 def sync(source_path, target_path, delete_source, force=False):
@@ -327,16 +365,12 @@ def _sync(source_path, target_path, delete_source, timing):
         copy_logs = [_copy_folder(command)]
 
     if delete_source:
-        # Recheck metadata before purging in case any files changed during the copy.
-        _verify_and_repair(command, source_path, target_path, source_info, target_info,
-                           timing, copy_logs)
-        with timing.phase("check"):
-            # Robocopy's own report is not enough to delete data: check every file.
-            try:
-                _confirm_destination_has_source(source_path, target_path)
-            except (OSError, RuntimeError) as error:
-                raise RuntimeError(f"{error}. Robocopy copy log: {', '.join(copy_logs)}") from error
-            _check_transfer_folders(source_path, target_path, source_info, target_info)
+        # Robocopy's own report is not enough to delete data: check every file.
+        try:
+            _verify_and_repair(command, source_path, target_path, source_info, target_info,
+                               timing, copy_logs)
+        except (OSError, RuntimeError) as error:
+            raise RuntimeError(f"{error}. Robocopy copy log: {', '.join(copy_logs)}") from error
         print(f"Dave: verification passed for {source_path}. Deleting source folder.", flush=True)
         with timing.phase("delete"):
             _delete_folder(source_path)
