@@ -1347,6 +1347,10 @@ class DATakeMovie(DaveAction):
         DaveAction.__init__(self)
 
         self.action_type = "hal"
+        self.reimage_attempt = 0
+        self.reimage_notes = []
+        self.reimage_moving = False
+        self.aborted = False
         self.properties = {"name" : None,
                            "length" : None,
                            "min_spots" : None,
@@ -1360,6 +1364,11 @@ class DATakeMovie(DaveAction):
     # Send an abort message to Hal
     #
     def abort(self):
+        self.aborted = True
+        if self.reimage_moving:
+            # HAL is not filming, so there is no movie to stop.
+            self.completeAction(self.message)
+            return
         stop_message = tcpMessage.TCPMessage(message_type = "Abort Movie")
         self.tcp_client.sendMessage(stop_message)
 
@@ -1417,6 +1426,27 @@ class DATakeMovie(DaveAction):
     # @param message A TCP message object
     #
     def handleReply(self, message):
+        if (message.getID() == self.message.getID() and not message.isTest() and
+                not message.hasError() and not self.aborted):
+            if message.isType("Move Stage"):
+                self.reimage_moving = False
+                self.sendReimage("Take Movie", dict(self.message.getMessageData(),
+                                                    reimage_attempt = self.reimage_attempt))
+                return
+            reimage = message.getResponse("reimage")
+            if reimage:
+                self.reimage_attempt = reimage["move"]["reimage_attempt"]
+                self.reimage_notes.append(reimage["reason"])
+                self.reimage_moving = True
+                self.sendReimage("Move Stage", reimage["move"])
+                return
+            if message.getResponse("reimage_skipped"):
+                self.reimage_notes.append("Not reimaged, the first movie could not be set aside: " +
+                                          message.getResponse("reimage_skipped"))
+        if self.reimage_notes and not message.hasError():
+            notes = self.reimage_notes + [message.getResponse("predictive_warning")]
+            message.addResponse("predictive_warning", "\n".join(n for n in notes if n))
+
         found_spots = message.getResponse("found_spots")
         if not (found_spots == None) and (found_spots < self.min_spots):
             err_str = str(found_spots) + " found molecules is less than the target: "
@@ -1431,6 +1461,31 @@ class DATakeMovie(DaveAction):
     def isMinorWarning(self, message):
         return bool(message.getResponse("predictive_warning") and
                     message.getErrorMessage() == message.getResponse("predictive_warning"))
+
+    ## sendReimage
+    #
+    # HAL asked to repeat this field. Send the corrected move or the new movie
+    # as part of this action, which completes with the last movie.
+    #
+    # @param message_type "Move Stage" or "Take Movie".
+    # @param message_data The message data dictionary.
+    #
+    def sendReimage(self, message_type, message_data):
+        message = tcpMessage.TCPMessage(message_type = message_type, message_data = message_data)
+        message.message_id = self.message.getID()
+        self.tcp_client.sendMessage(message)
+
+    ## start
+    #
+    # @param tcp_client The TCP client to use for communication.
+    # @param test_mode Send the command in test mode.
+    #
+    def start(self, tcp_client, test_mode):
+        self.reimage_attempt = 0
+        self.reimage_notes = []
+        self.reimage_moving = False
+        self.aborted = False
+        DaveAction.start(self, tcp_client, test_mode)
 
     ## setup
     #

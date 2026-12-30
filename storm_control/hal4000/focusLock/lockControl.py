@@ -6,6 +6,7 @@ position if the focus lock is locked, etc.
 Hazen 04/17
 """
 
+import collections
 import math
 import time
 
@@ -14,7 +15,8 @@ import tifffile
 
 import storm_control.hal4000.halLib.halMessage as halMessage
 from storm_control.sc_library import acquisitionTiming
-from storm_control.hal4000.focusLock.predictiveMode import PredictiveZLockMode
+from storm_control.hal4000.focusLock.imageFocus import FocusMetric
+from storm_control.hal4000.focusLock.predictiveMode import PredictiveZImageLockMode, PredictiveZLockMode
 
 
 class OffsetColumns:
@@ -72,6 +74,9 @@ class LockControl(QtCore.QObject):
         self.current_state = None
         self.lock_mode = None
         self.offset_fp = None
+        self.focus_camera = None
+        self.focus_metric = None
+        self.offset_rows = collections.deque()
         self.qpd_functionality = None
         self.timing_functionality = None
         self.working = False
@@ -251,6 +256,8 @@ class LockControl(QtCore.QObject):
         self.z_stage_functionality.predictive_mode = (
             new_mode if isinstance(new_mode, PredictiveZLockMode) else None)
         self.lock_mode = new_mode
+        if isinstance(new_mode, PredictiveZImageLockMode):
+            new_mode.focus_camera = self.focus_camera
         self.lock_mode.done.connect(self.handleDone)
 
         # FIXME: We only need to do this once, maybe not that big a deal.
@@ -277,8 +284,24 @@ class LockControl(QtCore.QObject):
                 row += " {:d}".format(self.tiff_counter)
             extra = self.offset_columns.values(pos_dict, self.z_stage_functionality,
                                                self.lock_mode, now)
-            self.offset_fp.write(row + " " + extra + "\n")
+            self.offset_rows.append((frame.frame_number, row + " " + extra))
+            self.writeOffsetRows()
         self.lock_mode.handleNewFrame(frame)
+
+    def writeOffsetRows(self, final=False):
+        """
+        Write the waiting .off rows in order. With an image focus metric a row
+        waits until the focus camera's matching frame has been scored.
+        """
+        metric = self.focus_metric
+        while self.offset_rows:
+            frame_number, row = self.offset_rows[0]
+            if metric is not None:
+                if not final and not metric.ready(frame_number):
+                    return
+                row += " {:.6f}".format(metric.value(frame_number))
+            self.offset_fp.write(row + "\n")
+            self.offset_rows.popleft()
 
     def handleQPDUpdate(self, qpd_dict):
         """
@@ -442,6 +465,10 @@ class LockControl(QtCore.QObject):
             # part of a Dave Move Stage (the per-position focus offset).
             if hasattr(functionality, "lockTargetRequested"):
                 functionality.lockTargetRequested.connect(self.handleLockTargetRequested)
+        elif (name == "focus_camera"):
+            self.focus_camera = functionality
+            if isinstance(self.lock_mode, PredictiveZImageLockMode):
+                self.lock_mode.focus_camera = functionality
 
     def setTimingFunctionality(self, functionality):
         if self.working:
@@ -504,6 +531,11 @@ class LockControl(QtCore.QObject):
 
                 self.offset_columns = OffsetColumns()
                 headers.extend(self.offset_columns.headers)
+                self.offset_rows.clear()
+                if isinstance(self.lock_mode, PredictiveZImageLockMode) and self.focus_camera is not None:
+                    headers.append("focus-std")
+                    self.focus_metric = FocusMetric(self.focus_camera, self.lock_mode.image_cfg)
+                    self.lock_mode.focus_metric = self.focus_metric
                 self.offset_fp.write(" ".join(headers) + "\n")
 
             # Check for a waveform from a hardware timed lock mode that uses the DAQ.
@@ -535,6 +567,11 @@ class LockControl(QtCore.QObject):
         self.filming = False
         if self.working:
             if self.offset_fp is not None:
+                # All writers have stopped, so every saved camera frame arrived.
+                if self.focus_metric is not None:
+                    self.focus_metric.finish()
+                self.writeOffsetRows(final=True)
+                self.focus_metric = None
                 self.offset_fp.close()
                 self.offset_fp = None
                 

@@ -21,6 +21,7 @@ number of values can use numpy.loadtxt(path, skiprows=1, usecols=range(5)).
 | scan-ack-ms | Host time when the start command returned successfully |
 | scan-vz-um-s | Nominal scan velocity in HAL coordinates, negative for increasing raw motor Z |
 | target-offset | Current lock target in the same units as offset (µm) when available |
+| focus-std | Predictive Z Image movies only. Focus score of the focus camera's frame with this frame number: std of the subsampled raw image minus its Gaussian blur. nan if that frame was not received |
 
 For an initial slope analysis, select ir-new = 1 and good-offset = 1. An
 IR fit can be fresh but invalid. Use differences in ir-time-ns within one

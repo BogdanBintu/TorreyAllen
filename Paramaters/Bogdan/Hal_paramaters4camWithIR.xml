@@ -599,7 +599,8 @@
             <configuration>
                 <ir_laser type="string">none_irlaser</ir_laser>
                 <ir_power type="int">10</ir_power>
-                <lock_modes type="string">MotorizedZLockMode,CalibratedZLockMode,NoLockMode,BracketedCalibratedZLockMode,MotorizedZCalibrationMode,PredictiveZLockMode</lock_modes>
+                <lock_modes type="string">MotorizedZLockMode,CalibratedZLockMode,NoLockMode,BracketedCalibratedZLockMode,MotorizedZCalibrationMode,PredictiveZLockMode,PredictiveZImageLockMode</lock_modes>
+                <focus_camera type="string">camera4</focus_camera>
                 <qpd type="string">uc480_camera</qpd>
 				<z_stage type="string">tiger_controller.z_stage</z_stage>
                 <parameters>
@@ -630,6 +631,20 @@
                         <warning_cooldown_fovs type="int">20</warning_cooldown_fovs>
                         <surface_max_extrapolation_um type="float">8.0</surface_max_extrapolation_um>
                     </predictive_z>
+                    <!-- Predictive Z Image only. Frames count from 0. -->
+                    <predictive_z_image>
+                        <blur_size_px type="int">51</blur_size_px>
+                        <subsample type="int">5</subsample>
+                        <peak_fraction type="float">0.9</peak_fraction>
+                        <max_min_std type="float">0.75</max_min_std>
+                        <center_frame type="float">20.0</center_frame>
+                        <min_neighbors type="int">4</min_neighbors>
+                        <radius_um type="float">1500.0</radius_um>
+                        <max_ir_difference_um type="float">15.0</max_ir_difference_um>
+                        <reimage type="boolean">False</reimage>
+                        <reimage_max_frames type="float">5.0</reimage_max_frames>
+                        <reimage_max_attempts type="int">2</reimage_max_attempts>
+                    </predictive_z_image>
                     <calibration_scan>
                         <zmin type="float">-50.0</zmin>
                         <zmax type="float">25.0</zmax>

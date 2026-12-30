@@ -18,7 +18,7 @@ import storm_control.hal4000.halLib.halModule as halModule
 import storm_control.hal4000.focusLock.lockControl as lockControl
 import storm_control.hal4000.focusLock.lockDisplay as lockDisplay
 import storm_control.hal4000.focusLock.lockModes as lockModes
-from storm_control.hal4000.focusLock.predictiveMode import PredictiveZLockMode
+from storm_control.hal4000.focusLock.predictiveMode import PredictiveZImageLockMode, PredictiveZLockMode
 
 # UI.
 import storm_control.hal4000.qtdesigner.focuslock_ui as focuslockUi
@@ -66,8 +66,11 @@ class FocusLockView(halDialog.HalDialog):
         lockModes.LockedMixin.addParameters(self.parameters)
         lockModes.ScanMixin.addParameters(self.parameters)
         for mode_class_name in configuration.get("lock_modes").split(","):
-            a_class = (PredictiveZLockMode if mode_class_name.strip() == "PredictiveZLockMode"
-                       else getattr(lockModes, mode_class_name.strip()))
+            name = mode_class_name.strip()
+            a_class = {"PredictiveZLockMode": PredictiveZLockMode,
+                       "PredictiveZImageLockMode": PredictiveZImageLockMode}.get(name)
+            if a_class is None:
+                a_class = getattr(lockModes, name)
             a_object = a_class(parameters = self.parameters,
                                parent = self)
             self.ui.modeComboBox.addItem(a_object.getName())
@@ -381,6 +384,13 @@ class FocusLock(halModule.HalModule):
                                                    data = {"name" : self.configuration.get("z_stage"),
                                                            "extra data" : "z_stage"}))
 
+            # The camera whose images measure focus for Predictive Z Image.
+            focus_camera = self.configuration.get("focus_camera", None)
+            if focus_camera is not None:
+                self.sendMessage(halMessage.HalMessage(m_type = "get functionality",
+                                                       data = {"name" : focus_camera,
+                                                               "extra data" : "focus_camera"}))
+
         elif message.isType("film lockout"):
             self.control.setFilmLockout(message.getData()["locked out"], message=message)
 
@@ -450,6 +460,14 @@ class FocusLock(halModule.HalModule):
                     field = params.ParameterString(name="predictive_warning", value=warning)
                     message.addResponse(halMessage.HalMessageResponse(
                         source=self.module_name, data={"acquisition": [field]}))
+                fields = [(params.ParameterSetBoolean if isinstance(value, bool) else
+                           params.ParameterInt if isinstance(value, int) else
+                           params.ParameterFloat if isinstance(value, float) else
+                           params.ParameterString)(name=name, value=value)
+                          for name, value in self.control.lock_mode.movie_fields.items()]
+                if fields:
+                    message.addResponse(halMessage.HalMessageResponse(
+                        source=self.module_name, data={"acquisition": fields}))
 
         elif message.isType("tcp message"):
 

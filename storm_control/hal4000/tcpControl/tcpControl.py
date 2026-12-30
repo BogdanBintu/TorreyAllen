@@ -5,7 +5,9 @@ Handles remote control (via TCP/IP of the data collection program).
 Hazen 05/17
 """
 
+import json
 import os
+import re
 import warnings
 from PyQt5 import QtCore
 
@@ -50,6 +52,30 @@ def calculateMovieStats(tcp_message, parameters):
     tcp_message.addResponse("duration", frames/fps)
     
     
+def setMovieAside(directory, name):
+    """
+    Move all files of a movie to reimaged/try1 (or try2, ..) in its directory.
+    Nothing is overwritten, and on failure every file goes back.
+    """
+    # name.xml, name.off, name_c4.zarr, name_c4.inf, .. but not name_2.xml.
+    pattern = re.compile(re.escape(name) + r"(_[A-Za-z][^_.]*)?\.")
+    files = [f for f in os.listdir(directory) if pattern.match(f)]
+    n = 1
+    while any(os.path.exists(os.path.join(directory, "reimaged", "try" + str(n), f)) for f in files):
+        n += 1
+    target = os.path.join(directory, "reimaged", "try" + str(n))
+    os.makedirs(target, exist_ok=True)
+    moved = []
+    try:
+        for f in files:
+            os.rename(os.path.join(directory, f), os.path.join(target, f))
+            moved.append(f)
+    except OSError:
+        for f in moved:
+            os.rename(os.path.join(target, f), os.path.join(directory, f))
+        raise
+
+
 class TCPAction(QtCore.QObject):
     """
     The base class for TCP messages that are handled using actions. These
@@ -343,6 +369,8 @@ class TCPActionTakeMovie(TCPAction):
                     return True
                 if acq_p.has("predictive_warning"):
                     self.tcp_message.addResponse("predictive_warning", acq_p.get("predictive_warning"))
+                if acq_p.has("reimage_request"):
+                    self.tcp_message.addResponse("reimage", json.loads(acq_p.get("reimage_request")))
                 if acq_p.has("spot_counts"):
                     self.tcp_message.addResponse("found_spots", acq_p.get("spot_counts"))
                 return True
@@ -477,6 +505,17 @@ class Controller(QtCore.QObject):
                     self.server.sendMessage(tcp_message)
                     return
                     
+            # Dave repeats a movie that was out of focus. Set the previous files
+            # aside so that this one gets the original name.
+            if tcp_message.getData("reimage_attempt") and not tcp_message.isTest():
+                try:
+                    setMovieAside(tcp_message.getData("directory") or self.test_directory,
+                                  tcp_message.getData("name"))
+                except OSError as error:
+                    tcp_message.addResponse("reimage_skipped", str(error))
+                    self.server.sendMessage(tcp_message)
+                    return
+
             # Some messy logic here to check if we will over-write a existing films? For now, just
             # verify that the movie.xml file does not exist.
             if not tcp_message.getData("overwrite"):

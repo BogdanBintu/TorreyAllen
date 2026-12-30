@@ -238,6 +238,13 @@ class Predictor:
         self.errors.clear()
         self.cooldown = self.since_fit = 0
 
+    def covers(self, offset):
+        """Whether an IR reading may be translated to another offset."""
+        return self.curve.covers(offset)
+
+    def height(self, offset):
+        return self.curve(offset)
+
     def predict(self, x, y, target, seed_only=False):
         c, cfg = self.curve, self.cfg
         if c is None or not c.covers(target):
@@ -246,16 +253,16 @@ class Predictor:
         def collect(group):
             for xx, yy, z, o in group:
                 dx, dy = xx - x, yy - y
-                if not c.covers(o) or math.hypot(dx, dy) > cfg.surface_radius_um:
+                if not self.covers(o) or math.hypot(dx, dy) > cfg.surface_radius_um:
                     continue
                 if any(math.hypot(dx - a, dy - b) < 1. for a, b, _ in points):
                     continue
-                points.append((dx, dy, z + c(target) - c(o)))
+                points.append((dx, dy, z + self.height(target) - self.height(o)))
         if not seed_only:
             collect(reversed(self.surface))
         if len(points) < cfg.surface_min_neighbors:
             # Only allow a smaller fit while there is local bootstrap support.
-            if not any(c.covers(o) and math.hypot(xx-x, yy-y) <= cfg.surface_radius_um
+            if not any(self.covers(o) and math.hypot(xx-x, yy-y) <= cfg.surface_radius_um
                        for xx, yy, _, o in self.seeds):
                 return None
             collect(self.seeds)
@@ -280,16 +287,18 @@ class Predictor:
             return None
         return float(beta[0])
 
+    def tangentHeight(self, offset):
+        """f(offset), continued along the boundary tangent outside the fit."""
+        c = self.curve
+        edge = np.clip(offset, c.center - c.span, c.center + c.span)
+        derivative = np.polynomial.polynomial.polyder(c.coefficients)
+        slope = np.polynomial.polynomial.polyval((edge-c.center)/c.span, derivative) / c.span
+        return c(edge) + (offset-edge)*slope
+
     def residual(self, target, observed):
         # A large scattering error can leave the fitted interval. Use a
         # boundary tangent for warning magnitude only, never for motion.
-        def value(o):
-            c = self.curve
-            edge = np.clip(o, c.center - c.span, c.center + c.span)
-            derivative = np.polynomial.polynomial.polyder(c.coefficients)
-            slope = np.polynomial.polynomial.polyval((edge-c.center)/c.span, derivative) / c.span
-            return c(edge) + (o-edge)*slope
-        return float(value(target) - value(observed))
+        return float(self.tangentHeight(target) - self.tangentHeight(observed))
 
     def commit(self, point, residual, rows, speed, duration):
         """Only called after a completed film. A rejected trace never replaces a good curve."""

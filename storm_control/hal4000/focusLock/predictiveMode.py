@@ -1,5 +1,6 @@
 """Opt-in Predictive Z mode. The GUI thread sequences verified Tiger workers."""
 from collections import deque
+import json
 import logging
 import math
 import time
@@ -7,13 +8,14 @@ import time
 import numpy as np
 from PyQt5 import QtCore
 
-from storm_control.hal4000.focusLock import focusCalibration, lockModes, predictiveZ
+from storm_control.hal4000.focusLock import focusCalibration, imageFocus, lockModes, predictiveZ
 from storm_control.sc_library import parameters as params
 
 
 class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
     """Use active feedback only while finding each stationary reference."""
     arrived = QtCore.pyqtSignal(object, object)
+    movie_fields = {}  # Extra acquisition values for the last movie's XML.
 
     def __init__(self, **kwds):
         super().__init__(**kwds)
@@ -128,14 +130,20 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
             super().setLockTarget(target)
             if self.model is None:
                 sign = np.sign(self.calibration[1][-1] - self.calibration[1][0])
-                self.model = predictiveZ.Predictor(self.cfg, sign)
-            z = self.model.predict(x, y, target)
+                self.model = self.makeModel(sign)
+            z = self.predictZ(tcp, x, y, target)
             if z is None:
                 self.initialize()
             else:
                 self.move(x, y, z, "passive")
         except Exception as error:
             self.finish(str(error))
+
+    def makeModel(self, sign):
+        return predictiveZ.Predictor(self.cfg, sign)
+
+    def predictZ(self, tcp, x, y, target):
+        return self.model.predict(x, y, target)
 
     def initialize(self):
         x, y = self.xy
@@ -555,3 +563,112 @@ class PredictiveZLockMode(lockModes.BracketedCalibratedZLockMode):
         residual = self.model.residual(self.movie_target, point[3])
         return self.model.commit(point, residual, self.rows, speed,
                                  scan.travel_distance_um / abs(speed))
+
+
+class PredictiveZImageLockMode(PredictiveZLockMode):
+    """Predictive Z that centers the scan on the sharpest frame of nearby movies.
+
+    LockControl supplies focus_camera, and one focus_metric for each saved movie.
+    """
+    def __init__(self, **kwds):
+        super().__init__(**kwds)
+        self.name = "Predictive Z Image"
+        self.focus_camera = self.focus_metric = self.movie_plan = None
+        self.attempt = self.movie_attempt = 0
+        if not self.parameters.has("predictive_z_image"):
+            section = self.parameters.addSubSection("predictive_z_image")
+            for key, default in vars(imageFocus.ImageSettings()).items():
+                cls = (params.ParameterSetBoolean if isinstance(default, bool) else
+                       params.ParameterInt if isinstance(default, int) else params.ParameterFloat)
+                section.add(cls(name=key, value=default, description=key.replace("_", " ")))
+
+    def newParameters(self, parameters):
+        super().newParameters(parameters)
+        p = parameters.get("predictive_z_image")
+        try:
+            cfg = imageFocus.ImageSettings(**{k: p.get(k) for k in vars(imageFocus.ImageSettings())})
+        except ValueError as error:
+            self.calibration = None
+            self.calibration_error = str(error)
+            self.resetRun()
+            return
+        if getattr(self, "image_cfg", None) != cfg:
+            self.resetRun()
+        self.image_cfg = cfg
+
+    def makeModel(self, sign):
+        return imageFocus.ImagePredictor(self.cfg, sign, self.image_cfg)
+
+    def prepare(self, controller, message, target, file_z):
+        if self.focus_camera is None:
+            message.getData()["tcp message"].setError(
+                True, "Predictive Z Image requires focus_camera in the HAL focuslock configuration.")
+            return
+        super().prepare(controller, message, target, file_z)
+
+    def predictZ(self, tcp, x, y, target):
+        z = super().predictZ(tcp, x, y, target)
+        self.attempt = int(tcp.getData("reimage_attempt", 0))
+        if self.attempt:
+            # This field measured its own focus error. Prefer that to neighbors.
+            z = float(tcp.getData("reimage_z"))
+            ir = z if self.model.plan is None else self.model.plan.ir
+            self.model.plan = imageFocus.Plan(z, ir, "reimage")
+        return z
+
+    def beginMovie(self, settings):
+        super().beginMovie(settings)
+        self.movie_fields = {}
+        self.movie_attempt = self.attempt
+        self.movie_plan = None if self.movie is None else self.model.plan
+
+    def completeMovie(self, settings, count):
+        point, plan, metric = self.movie, self.movie_plan, self.focus_metric
+        self.movie_plan = self.focus_metric = None
+        if plan is not None:
+            self.model.expected_shift = plan.z - plan.ir
+        warnings = [super().completeMovie(settings, count)]
+        if (point is None or metric is None or not settings.isFixedLength() or
+                count != settings.getFilmLength()):
+            return warnings[0]
+
+        cfg = self.image_cfg
+        best, lowest = imageFocus.best_focus([metric.value(i) for i in range(count)], cfg)
+        self.movie_fields = fields = {"z_source": plan.source, "z_source_neighbors": plan.neighbors,
+                                      "reimage_attempt": self.movie_attempt}
+        if best is None:
+            warnings.append("No image focus. Frames from the focus camera are missing or blank.")
+        elif cfg.center_frame > count - 1:
+            warnings.append("No image focus. center_frame {:g} is outside the movie.".format(
+                cfg.center_frame))
+        else:
+            good = lowest < cfg.max_min_std
+            # HAL Z decreases during the scan. An early best frame therefore
+            # needs a higher pre-scan Z.
+            z = point[2] + (cfg.center_frame - best) * self.stage.encoder_scan.settings.step_size_um
+            fields.update(focus_frame=best, focus_min_std=lowest, focus_used=good, focus_z=z)
+            if good:
+                self.model.addFocus(point[0], point[1], z)
+                if cfg.reimage and abs(best - cfg.center_frame) > cfg.reimage_max_frames:
+                    warnings.append(self.requestReimage(best, z, plan))
+        return "\n".join(w for w in warnings if w) or None
+
+    def requestReimage(self, best, z, plan):
+        """Ask Dave to repeat this field. Return a warning if that is not possible."""
+        cfg = self.image_cfg
+        text = "Best focus at frame {:.1f}, center {:g}".format(best, cfg.center_frame)
+        if self.movie_attempt >= cfg.reimage_max_attempts:
+            return text + " after {} reimaging attempts.".format(self.movie_attempt)
+        if abs(z - plan.ir) > cfg.max_ir_difference_um:
+            return text + ". Not reimaged, Z would be {:+.1f} um from the IR estimate.".format(z - plan.ir)
+        try:
+            self.stage.feedbackTarget(z)
+            self.checkScanRange(z)
+        except Exception as error:
+            return text + ". Not reimaged. {}".format(error)
+        attempt = self.movie_attempt + 1
+        self.movie_fields["reimage_request"] = json.dumps({
+            "reason": "{}. Reimaging {}/{}.".format(text, attempt, cfg.reimage_max_attempts),
+            "move": {"stage_x": self.xy[0], "stage_y": self.xy[1], "stage_z": self.file_z,
+                     "lock_target": self.movie_target, "reimage_attempt": attempt, "reimage_z": z}})
+        return None

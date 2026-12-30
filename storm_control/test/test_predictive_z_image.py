@@ -1,0 +1,429 @@
+"""Predictive Z Image tests. No camera, TCP server or physical motion."""
+import json
+import math
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+import cv2
+import numpy as np
+from PyQt5 import QtCore
+
+from storm_control.dave import daveActions
+from storm_control.hal4000.camera.frame import Frame
+from storm_control.hal4000.focusLock import focusLock, imageFocus as im, predictiveZ as p
+from storm_control.hal4000.halLib import halMessage
+from storm_control.hal4000.tcpControl import tcpControl
+from storm_control.sc_library import parameters, tcpMessage
+from storm_control.test import test_predictive_z as predictive
+from storm_control.test import test_tiger_motorized_focus_lock as motor
+from xml.etree import ElementTree
+
+
+class Camera(QtCore.QObject):
+    newFrame = QtCore.pyqtSignal(object)
+
+
+def peak(best, floor=.2, n=40):
+    x = np.arange(n) - best
+    return floor + (1 - floor) * np.exp(-x**2 / 60.)
+
+
+class NumericsTests(unittest.TestCase):
+    def test_metric_matches_offline_get_stds(self):
+        # The offline function subsamples and squares the sqrt-encoded movie.
+        root = np.random.default_rng(0).integers(5, 250, (300, 400)).astype(np.float32)
+        a = (root**2)[::5, ::5]
+        expected = np.std(a - cv2.GaussianBlur(a, (51, 51), 0))
+        self.assertAlmostEqual(im.focus_std((root**2).astype(np.uint16)[::5, ::5], 51), expected, places=2)
+        import scipy.ndimage
+        with mock.patch.object(im, "cv2", None), mock.patch.object(im, "scipy", scipy, create=True):
+            self.assertAlmostEqual(im.focus_std(a, 51) / expected, 1., places=4)
+
+    def test_best_focus(self):
+        cfg = im.ImageSettings()
+        best, low = im.best_focus(peak(15.), cfg)
+        self.assertAlmostEqual(best, 15., places=2)
+        self.assertLess(low, .3)
+        self.assertGreater(im.best_focus(peak(15., floor=.8), cfg)[1], .75)
+        self.assertEqual(im.best_focus([1., math.nan, 2.], cfg), (None, None))
+        self.assertEqual(im.best_focus([0., 0.], cfg), (None, None))
+
+    def model(self, **kwds):
+        model = im.ImagePredictor(p.Settings(), -1, im.ImageSettings(**kwds))
+        model.curve = p.Calibration(0., 1., np.array([0., -10.]))
+        for x in (-400, 0, 400):
+            for y in (-400, 0, 400):
+                model.surface.append((x, y, 40., 0.))
+        model.surface.append((200, 200, 40., 0.))
+        return model
+
+    def test_image_takes_over_with_enough_fields_and_ignores_target(self):
+        model = self.model()
+        for i, (x, y) in enumerate([(-300, 0), (0, -300), (300, 0), (0, 300)]):
+            self.assertAlmostEqual(model.predict(0, 0, .1), 39.)
+            self.assertEqual((model.plan.source, model.plan.neighbors), ("IR", i))
+            model.addFocus(x, y, 48. + x / 100.)
+        for target in (0., .1):
+            self.assertAlmostEqual(model.predict(0, 0, target), 48.)
+            self.assertEqual(model.plan.source, "image")
+        self.assertAlmostEqual(model.predict(100, 0, 0.), 49., places=3)
+        # Beyond the image radius the IR surface is used again.
+        model.surface.extend((5000 + x, y, 40., 0.) for x in (0, 300, 600) for y in (-300, 0, 300, 600))
+        self.assertAlmostEqual(model.predict(5000, 0, 0.), 40.)
+        self.assertEqual(model.plan.source, "IR")
+
+    def test_image_far_from_ir_is_rejected(self):
+        model = self.model()
+        for x, y in [(-300, 0), (0, -300), (300, 0), (0, 300)]:
+            model.addFocus(x, y, 60.)
+        self.assertAlmostEqual(model.predict(0, 0, 0.), 40.)
+        self.assertIn("+20.0 um away", model.plan.source)
+
+    def test_single_row_does_not_define_a_cross_slope(self):
+        model = self.model()
+        rng = np.random.default_rng(1)
+        for i in range(6):
+            model.addFocus(i * 257., rng.normal(0, .5), 45. + i * .5 + rng.normal(0, .3))
+        self.assertAlmostEqual(model.imageHeight(5 * 257., 257.)[0], 47.5, delta=.7)
+        # Along the row the slope is kept.
+        self.assertAlmostEqual(model.imageHeight(6 * 257., 0.)[0], 48., delta=.8)
+
+    def test_repeated_field_replaces_old_height_and_outlier_is_damped(self):
+        model = self.model()
+        for x, y in [(-300, 0), (0, -300), (300, 0), (0, 300), (300, 300), (-300, -300)]:
+            model.addFocus(x, y, 48.)
+        model.addFocus(1, 0, 30.)
+        self.assertGreater(model.imageHeight(0, 0)[0], 46.)
+        model.addFocus(0, 0, 48.)
+        self.assertAlmostEqual(model.imageHeight(0, 0)[0], 48.)
+
+    def test_displaced_fields_keep_supporting_ir_and_do_not_warn(self):
+        # Fields placed 13 um from the target are outside the fit of +-10 um.
+        model = self.model()
+        model.surface.clear()
+        for x in (-400, 0, 400, 800):
+            for y in (-400, 0, 400):
+                model.surface.append((x, y, 53., -1.3))
+        self.assertIsNone(p.Predictor.predict(SimpleNamespace(
+            cfg=model.cfg, curve=model.curve, surface=model.surface, seeds=[],
+            covers=model.curve.covers, height=model.curve), 0, 0, 0.))
+        self.assertAlmostEqual(model.predict(0, 0, 0.), 40.)
+        model.expected_shift = 13.
+        self.assertAlmostEqual(model.residual(0., -1.3), 0.)
+
+    def test_settings(self):
+        for bad in (dict(blur_size_px=50), dict(min_neighbors=2), dict(max_min_std=0.),
+                    dict(peak_fraction=1.), dict(radius_um=math.inf)):
+            with self.assertRaises(ValueError):
+                im.ImageSettings(**bad)
+
+
+class ImageModeTests(unittest.TestCase):
+    base = predictive.PredictiveTests
+    setUpClass = classmethod(base.setUpClass.__func__)
+    patch, tearDown = base.patch, base.tearDown
+    runInPlace = staticmethod(base.setup.runInPlace)
+    setup = base.setup
+    sendReading, runJob = base.sendReading, base.runJob
+    startFilm, stopFilm, cameraMessage = base.startFilm, base.stopFilm, base.cameraMessage
+    request, drive = base.request, base.drive
+
+    def setUp(self):
+        self.base.setUp(self)
+        self.view.ui.lockButton.click()
+        self.view.ui.modeComboBox.setCurrentText("Predictive Z Image")
+        self.mode = self.control.lock_mode
+        self.assertEqual(self.mode.name, "Predictive Z Image")
+        self.camera = Camera()
+        self.control.setFunctionality("focus_camera", self.camera)
+        self.view.ui.lockButton.click()
+        # Keep the simulated scans inside the simulated Z range.
+        self.stage.encoder_scan.apply_settings(motor.replace(
+            self.stage.encoder_scan.settings, step_size_um=.5, travel_distance_um=20., start_offset_um=3.))
+        self.stage.minimum, self.stage.maximum = -500., 500.
+
+    def configure(self, **kwds):
+        settings = self.view.getParameters().copy()
+        for key, value in kwds.items():
+            settings.setv("predictive_z_image." + key, value)
+        self.view.newParameters(settings)
+
+    def film(self, stds, count=40):
+        """One whole movie. stds are per frame, None is a lost camera frame."""
+        self.startFilm(tcp_request=True, followed_by_xy_move=True, film_length=40)
+        self.mode.focus_metric = SimpleNamespace(value=lambda i: math.nan if stds[i] is None else stds[i])
+        self.mode.beginMovie(self.settings)
+        self.cameraMessage(True)
+        self.cameraMessage(False)
+        self.stopFilm()
+        return self.mode.completeMovie(self.settings, count)
+
+    def test_requires_camera(self):
+        self.mode.focus_camera = None
+        self.request()
+        self.assertIn("focus_camera", self.request_tcp.getErrorMessage())
+
+    def test_image_controls_next_move(self):
+        self.request()
+        self.drive()
+        z0 = self.mode.ready[2]
+        # Best frame 10 is 10 frames early: start the scan 5 um higher.
+        self.assertIsNone(self.film(peak(10.)))
+        fields = self.mode.movie_fields
+        self.assertAlmostEqual(fields["focus_z"], z0 + 5., places=2)
+        self.assertTrue(fields["focus_used"])
+        self.assertEqual(fields["z_source"], "IR")
+        for x, y in ((200, 0), (0, 200), (200, 200)):
+            self.request(x, y)
+            self.drive()
+            shift = self.mode.ready[2] - z0
+            self.film(peak(10. + 2 * shift))
+        self.request(100, 100)
+        self.drive()
+        self.assertEqual(self.mode.model.plan.source, "image")
+        self.assertAlmostEqual(self.mode.ready[2], z0 + 5., places=1)
+        self.assertIsNone(self.film(peak(20.)))
+        self.assertAlmostEqual(self.mode.model.errors[-1], 0., delta=.3)
+
+    def test_scan_direction(self):
+        # Take a structure at a fixed height and the scan range sent to Tiger.
+        self.request()
+        self.drive()
+        structure, step = 41., self.stage.encoder_scan.settings.step_size_um
+        def scanStart():
+            command = [c for c in self.fake.commands if c.startswith("2SCANR")][-1]
+            return -1000. * float(command.split("X=")[1].split()[0])
+        self.film(peak(20.))
+        best = (scanStart() - structure) / step
+        self.assertTrue(0 < best < 10)
+        self.configure(reimage=True)
+        self.view.ui.lockButton.click()
+        self.view.ui.lockButton.click()
+        self.request()
+        self.drive()
+        self.film(peak(best))
+        move = json.loads(self.mode.movie_fields["reimage_request"])["move"]
+        self.request_tcp = tcpMessage.TCPMessage(message_type="Move Stage", message_data=move)
+        self.msg = halMessage.HalMessage(m_type="tcp message", data={"tcp message": self.request_tcp})
+        self.controller.tcpMessage(self.msg)
+        self.drive()
+        self.film(peak(20.))
+        self.assertAlmostEqual((scanStart() - structure) / step, 20., places=1)
+
+    def test_module_messages(self):
+        """The focuslock module requests the camera and saves the movie fields."""
+        module = focusLock.FocusLock.__new__(focusLock.FocusLock)
+        module.module_name, module.control, module.view = "focuslock", self.control, self.view
+        module.configuration = parameters.config(
+            Path(focusLock.__file__).parents[3] / "Paramaters" / "Hal_paramaters4camWithIR.xml"
+            ).get("modules.focuslock.configuration")
+        sent = []
+        module.sendMessage = sent.append
+        module.processMessage(SimpleNamespace(isType=lambda t: t == "configure2"))
+        self.assertEqual(sent[-1].getData(), {"name": "camera4", "extra data": "focus_camera"})
+        self.mode.completeMovie = lambda *args: None
+        self.mode.movie_fields = {"focus_used": True, "focus_frame": 3.9, "z_source": "IR",
+                                  "reimage_attempt": 0}
+        message = halMessage.HalMessage(m_type="stop film", data={"film settings": None, "number frames": 40})
+        module.processMessage(message)
+        saved = {f.getName(): f.getv() for r in message.getResponses()
+                 for f in r.getData().get("acquisition", [])}
+        self.assertEqual({k: saved[k] for k in self.mode.movie_fields}, self.mode.movie_fields)
+
+    def test_fields_that_do_not_count(self):
+        for stds in (peak(10., floor=.8), [None] + list(peak(10.))[1:]):
+            self.request()
+            self.drive()
+            self.film(stds)
+            self.assertFalse(self.mode.model.focus)
+        self.configure(max_min_std=.9)
+        self.view.ui.lockButton.click()
+        self.view.ui.lockButton.click()
+        self.request()
+        self.drive()
+        self.film(peak(10., floor=.8))
+        self.assertEqual(len(self.mode.model.focus), 1)
+
+    def test_reimage_twice_then_warn(self):
+        self.request()
+        self.drive()
+        self.film(peak(10.))
+        self.assertNotIn("reimage_request", self.mode.movie_fields)   # Off by default
+        self.configure(reimage=True)
+        self.view.ui.lockButton.click()
+        self.view.ui.lockButton.click()
+        self.request()
+        self.drive()
+        z = self.mode.ready[2]
+        self.film(peak(16.))
+        self.assertNotIn("reimage_request", self.mode.movie_fields)   # 4 frames
+        self.request()
+        self.drive()
+        for attempt in (1, 2):
+            z = self.mode.ready[2]
+            self.assertIsNone(self.film(peak(12.)))
+            move = json.loads(self.mode.movie_fields["reimage_request"])["move"]
+            self.assertEqual(move["reimage_attempt"], attempt)
+            self.assertAlmostEqual(move["reimage_z"], z + 4., places=2)
+            self.request_tcp = tcpMessage.TCPMessage(message_type="Move Stage", message_data=move)
+            self.msg = halMessage.HalMessage(m_type="tcp message", data={"tcp message": self.request_tcp})
+            self.controller.tcpMessage(self.msg)
+            self.drive()
+            self.assertAlmostEqual(self.mode.ready[2], z + 4., places=1)
+        self.assertIn("after 2 reimaging attempts", self.film(peak(12.)))
+        self.assertEqual(self.mode.movie_fields["reimage_attempt"], 2)
+        self.assertNotIn("reimage_request", self.mode.movie_fields)
+        # The next ordinary field starts from zero again.
+        self.request(200, 0)
+        self.drive()
+        self.film(peak(20.))
+        self.assertEqual(self.mode.movie_fields["reimage_attempt"], 0)
+
+    def test_reimage_respects_limits(self):
+        self.configure(reimage=True, max_ir_difference_um=4.)
+        self.view.ui.lockButton.click()
+        self.view.ui.lockButton.click()
+        self.request()
+        self.drive()
+        self.assertIn("from the IR estimate", self.film(peak(5.)))
+        self.assertNotIn("reimage_request", self.mode.movie_fields)
+        self.configure(max_ir_difference_um=15.)
+        self.view.ui.lockButton.click()
+        self.view.ui.lockButton.click()
+        self.request()
+        self.drive()
+        with mock.patch.object(self.stage, "maximum", self.mode.ready[2] + 1.):
+            self.assertIn("outside HAL Z limits", self.film(peak(5.)))
+
+    def test_off_file_has_one_std_per_frame(self):
+        self.request()
+        self.drive()
+        rng = np.random.default_rng(2)
+        images = [rng.integers(0, 60000, (120, 160), dtype=np.uint16) for _ in range(4)]
+        with tempfile.TemporaryDirectory() as folder:
+            film = motor.filmSettings.FilmSettings(basename=str(Path(folder) / "fov"),
+                                                   tcp_request=True, film_length=4)
+            self.control.working = True
+            with mock.patch.object(self.mode, "getWaveform", return_value=None), \
+                 mock.patch.object(self.mode, "startFilm"), mock.patch.object(self.mode, "stopFilm"):
+                self.control.startFilm(film)
+                # Main callbacks can run before or after the focus camera's.
+                self.control.handleNewFrame(SimpleNamespace(frame_number=0))
+                for i in (0, 1, 3):
+                    self.camera.newFrame.emit(Frame(images[i].ravel(), i, 160, 120, "camera4"))
+                for i in (1, 2, 3):
+                    self.control.handleNewFrame(SimpleNamespace(frame_number=i))
+                self.control.stopFilm()
+            lines = (Path(folder) / "fov.off").read_text().splitlines()
+        header, rows = lines[0].split(), [line.split() for line in lines[1:]]
+        self.assertEqual(header[-1], "focus-std")
+        self.assertTrue(all(len(r) == len(header) for r in rows))
+        self.assertEqual([r[0] for r in rows], ["1", "2", "3", "4"])
+        for i in (0, 1, 3):
+            self.assertAlmostEqual(float(rows[i][-1]), im.focus_std(images[i][::5, ::5], 51), places=3)
+        self.assertEqual(rows[2][-1], "nan")
+        self.assertEqual(self.camera.receivers(self.camera.newFrame), 0)
+
+
+class ReimageProtocolTests(unittest.TestCase):
+    def movie(self):
+        movie = daveActions.DATakeMovie()
+        movie.setup(ElementTree.fromstring(
+            "<DATakeMovie><name>fov_1</name><length>40</length></DATakeMovie>"))
+        self.sent, self.done, self.warned, self.failed = [], [], [], []
+        client = mock.Mock()
+        client.sendMessage.side_effect = lambda m: self.sent.append(m.toJSON())
+        movie.complete_signal.connect(self.done.append)
+        movie.warning_signal.connect(self.warned.append)
+        movie.error_signal.connect(self.failed.append)
+        movie.start(client, False)
+        return movie
+
+    def reply(self, movie, error=None, **response):
+        message = tcpMessage.TCPMessage.fromJSON(self.sent[-1])
+        for key, value in response.items():
+            message.addResponse(key, value)
+        if error:
+            message.setError(True, error)
+        movie.handleReply(message)
+        return message
+
+    @staticmethod
+    def again(n):
+        return {"reason": "Reimaging {}/2.".format(n), "move": {"stage_x": 1., "stage_y": 2.,
+                "stage_z": 3., "lock_target": 0., "reimage_attempt": n, "reimage_z": 5.}}
+
+    def test_dave_repeats_move_and_movie(self):
+        movie = self.movie()
+        for n in (1, 2):
+            self.reply(movie, reimage=self.again(n))
+            move = json.loads(self.sent[-1])
+            self.assertEqual(move["message_type"], "Move Stage")
+            self.assertEqual(move["message_data"]["reimage_attempt"], n)
+            self.reply(movie)
+            again = json.loads(self.sent[-1])
+            self.assertEqual((again["message_type"], again["message_data"]["name"],
+                              again["message_data"]["reimage_attempt"]), ("Take Movie", "fov_1", n))
+        self.assertFalse(self.done or self.warned or self.failed)
+        final = self.reply(movie, predictive_warning="still off")
+        self.assertEqual(self.warned, [final])
+        self.assertTrue(movie.isMinorWarning(final))
+        self.assertEqual(final.getErrorMessage(), "Reimaging 1/2.\nReimaging 2/2.\nstill off")
+        self.assertNotIn("reimage_attempt", movie.message.getMessageData())
+
+    def test_failed_move_stops_and_abort_does_not_repeat(self):
+        movie = self.movie()
+        self.reply(movie, reimage=self.again(1))
+        self.reply(movie, error="Predictive Z: XYZ move failed")
+        self.assertEqual(len(self.failed), 1)
+        movie = self.movie()
+        self.reply(movie, reimage=self.again(1))
+        movie.abort()
+        self.assertEqual((len(self.done), len(self.sent)), (1, 2))
+        movie = self.movie()
+        movie.abort()
+        self.reply(movie)
+        self.assertEqual(len(self.sent), 2)
+
+    def test_files_are_set_aside_without_loss(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            mine = ["fov_1.xml", "fov_1.off", "fov_1.power", "fov_1_c4.inf"]
+            others = ["fov_1_2.xml", "fov_10.xml", "fov_1_2_c4.inf"]
+            for attempt in (1, 2):
+                for name in mine + others:
+                    (folder / name).write_text(str(attempt))
+                (folder / "fov_1_c4.zarr").mkdir()
+                (folder / "fov_1_c4.zarr" / "zarr.json").write_text(str(attempt))
+                tcpControl.setMovieAside(str(folder), "fov_1")
+                target = folder / "reimaged" / "try{}".format(attempt)
+                self.assertEqual(sorted(f.name for f in target.iterdir()), sorted(mine + ["fov_1_c4.zarr"]))
+                self.assertEqual((target / "fov_1_c4.zarr" / "zarr.json").read_text(), str(attempt))
+                self.assertEqual(sorted(f.name for f in folder.iterdir()), sorted(others + ["reimaged"]))
+            for name in mine:
+                (folder / name).write_text("3")
+            real, calls = tcpControl.os.rename, []
+            def rename(a, b):
+                calls.append(a)
+                if len(calls) == 3:
+                    raise PermissionError("in use")
+                real(a, b)
+            with mock.patch.object(tcpControl.os, "rename", rename), self.assertRaises(OSError):
+                tcpControl.setMovieAside(str(folder), "fov_1")
+            self.assertTrue(all((folder / name).read_text() == "3" for name in mine))
+
+    def test_hal_reply_carries_request(self):
+        request = tcpMessage.TCPMessage(message_type="Take Movie", message_data={"name": "a", "length": 40})
+        action = tcpControl.TCPActionTakeMovie(tcp_message=request)
+        acq = parameters.StormXMLObject()
+        acq.add(parameters.ParameterString(name="reimage_request", value=json.dumps(self.again(1))))
+        self.assertTrue(action.processMessage(halMessage.HalMessage(m_type="film lockout",
+            data={"locked out": False, "acquisition parameters": acq})))
+        self.assertEqual(tcpMessage.TCPMessage.fromJSON(request.toJSON()).getResponse("reimage"), self.again(1))
+
+
+if __name__ == "__main__":
+    unittest.main()
